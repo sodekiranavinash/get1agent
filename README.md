@@ -97,7 +97,8 @@ strands-format skills.
 Every model call, embedding, rerank and trace runs on AWS: **Amazon Bedrock** for inference, and
 **AgentCore** for the managed agent platform (runtime, memory, policy, gateway, identity, registry,
 evaluations, browser). OpenTelemetry → CloudWatch + X-Ray, an AI-credit budget, an offline
-evaluation lab with LLM judges and a marketplace-style agent store. The only non-AWS dependency is
+evaluation lab with RAGAS scoring, code-scored agent tests and A/B reports, and a marketplace-style
+agent store. The only non-AWS dependency is
 an **optional Redis** backing the caches and the rate limiter — remove it and every caller falls
 back to DynamoDB.
 
@@ -395,11 +396,11 @@ within the account quota. Any policy is overridable at runtime with the `RATELIM
   only masked previews, and only the owner can `reveal`. Values may be referenced anywhere as
   `{{vault:name}}` and resolved server-side. A provider secret can back an agent's model, so runs
   bill to the user's own key.
-- **Evaluations lab.** Datasets and cases are AWS-native (DynamoDB); runs execute the **real retrieval
-  path** or re-run a saved agent end to end (service auth), scored separately for retrieval and
-  generation with Ragas-aligned LLM judges and deterministic metrics (`context_recall`,
-  `context_precision`, `hit_rate`, `mrr`). Unsupported claims and passage labels are kept for
-  explainability.
+- **Evaluations lab.** Datasets and cases are AWS-native (DynamoDB); four surfaces share them — **RAGAS**
+  runs (retriever *and* generator metrics), **agent tests** scored entirely in code (expected tool
+  calls with arguments and results, plus an optional expected answer — no LLM judge), **A/B testing**
+  (one retrieval, two generator models, both scorecards in one run) and **Compare** (diff two runs).
+  Each case keeps its retrieved contexts, answers, tool calls and per-metric failures in S3.
 - **Observability.** OpenTelemetry tracing (exported by AgentCore's ADOT collector to CloudWatch +
   X-Ray) for every run, a Metrics page powered by the Lab store, and an expiring, HMAC-signed trace
   link per run. Token/cost accounting uses

@@ -8,6 +8,7 @@
 
 import { formatToolInput, stringifyToolData } from './chat'
 import type { AgentRunEvent } from './agentRun'
+import { claimResultRow, claimToolRow, newLocalToolId } from './toolCalls'
 import type {
   WorkflowNodeRun,
   WorkflowRunEvent,
@@ -59,6 +60,29 @@ function sourceKey(source: WorkflowSource): string {
   return source.url || `${source.kind}:${source.title}:${source.subtitle ?? ''}`
 }
 
+/** Identity of one transition, so a repeated frame cannot double-count it. */
+function handoffKey(from: string[], to: string[], message?: string): string {
+  return `${[...from].sort().join(',')}>${[...to].sort().join(',')}:${message ?? ''}`
+}
+
+/**
+ * A monotonic timestamp for a frame that carries none (older transcripts).
+ *
+ * The timeline is ordered by time, so replaying a transcript without `at`
+ * (every frame stamped "now") would render in the wrong order. Advancing one
+ * tick past everything seen so far keeps the recorded order intact.
+ */
+function nextAt(state: WorkflowRunFields): number {
+  let latest = state.startedAt
+  for (const node of state.nodes) {
+    latest = Math.max(latest, node.startedAt ?? 0, node.endedAt ?? 0)
+  }
+  for (const handoff of state.handoffs) {
+    latest = Math.max(latest, handoff.at)
+  }
+  return latest + 1
+}
+
 function mergeSources(current: WorkflowSource[], incoming: WorkflowSource[]): WorkflowSource[] {
   const seen = new Set(current.map(sourceKey))
   const next = [...current]
@@ -100,27 +124,28 @@ function isAnswerNode(state: WorkflowRunFields, nodeId: string): boolean {
   return state.mode === 'swarm' ? nodeId === 'host' : nodeId === 'host-synth'
 }
 
-function applyToolStart(node: WorkflowNodeRun, event: Extract<AgentRunEvent, { type: 'tool.start' }>): WorkflowNodeRun {
+function applyToolStart(
+  node: WorkflowNodeRun,
+  event: Extract<AgentRunEvent, { type: 'tool.start' }>,
+): WorkflowNodeRun {
   const formatted = formatToolInput(event.input)
-  const id = event.toolUseId || crypto.randomUUID()
-  if (event.toolUseId && node.tools.some((tool) => tool.id === event.toolUseId)) {
+  const existing = claimToolRow(node.tools, event.name, event.toolUseId)
+  if (existing) {
+    // The real id re-keys the placeholder row — one row per call, never two.
+    const id = event.toolUseId || existing.id
     return {
       ...node,
       tools: node.tools.map((tool) =>
-        tool.id === event.toolUseId ? { ...tool, input: formatted || tool.input } : tool,
+        tool.id === existing.id ? { ...tool, id, input: formatted || tool.input } : tool,
       ),
     }
   }
-  const running = !event.toolUseId
-    ? [...node.tools].reverse().find((tool) => tool.status === 'running' && tool.name === event.name)
-    : undefined
-  if (running) {
-    return {
-      ...node,
-      tools: node.tools.map((tool) => (tool.id === running.id ? { ...tool, input: formatted } : tool)),
-    }
+  const tool: WorkflowToolCall = {
+    id: event.toolUseId || newLocalToolId(),
+    name: event.name,
+    status: 'running',
+    input: formatted,
   }
-  const tool: WorkflowToolCall = { id, name: event.name, status: 'running', input: formatted }
   return { ...node, tools: [...node.tools, tool] }
 }
 
@@ -153,9 +178,10 @@ function applyInnerEvent(node: WorkflowNodeRun, event: AgentRunEvent): WorkflowN
       }
     }
     case 'tool.result': {
-      const targetId =
-        event.toolUseId ?? [...node.tools].reverse().find((tool) => tool.status === 'running')?.id
-      if (!targetId) return node
+      const target = claimResultRow(node.tools, event.toolUseId)
+      if (!target) return node
+      // A result that names the call resolves (and re-keys) the placeholder row.
+      const targetId = event.toolUseId || target.id
       const status: WorkflowToolCall['status'] = event.status === 'error' ? 'error' : 'success'
       const incoming: WorkflowSource[] = (event.sources ?? []).map((source, index) => ({
         ...source,
@@ -164,9 +190,10 @@ function applyInnerEvent(node: WorkflowNodeRun, event: AgentRunEvent): WorkflowN
       return {
         ...node,
         tools: node.tools.map((tool) =>
-          tool.id === targetId
+          tool.id === target.id
             ? {
                 ...tool,
+                id: targetId,
                 status,
                 output: event.data || tool.output,
                 input: event.input ? formatToolInput(event.input) : tool.input,
@@ -191,7 +218,13 @@ export function reduceWorkflowEvent(
 ): WorkflowRunFields {
   switch (event.type) {
     case 'run.started':
-      return { ...state, runId: event.runId, mode: event.mode }
+      return {
+        ...state,
+        runId: event.runId,
+        mode: event.mode,
+        ...(event.model ? { model: event.model } : {}),
+        ...(event.auto ? { auto: true } : {}),
+      }
 
     case 'workflow':
       return {
@@ -207,18 +240,41 @@ export function reduceWorkflowEvent(
         }),
       }
 
+    case 'plan':
+      // The swarm's order, decided before execution — also the order it ran in.
+      return { ...state, plan: event.steps, planModel: event.model ?? undefined }
+
+    case 'node.skipped':
+      // A teammate the plan did not need: finished, never left "queued".
+      return updateNode(state, event.nodeId, (node) => ({
+        ...node,
+        status: 'skipped',
+        endedAt: event.at ?? Date.now(),
+      }))
+
     case 'node.started':
       return updateNode(state, event.nodeId, (node) => ({
         ...node,
         name: event.nodeName || node.name,
         agentName: event.agentName || node.agentName,
         status: 'running',
-        startedAt: node.startedAt ?? event.at ?? Date.now(),
+        startedAt: node.startedAt ?? event.at ?? nextAt(state),
       }))
 
-    case 'node.handoff':
+    case 'node.handoff': {
+      // A re-emitted frame can repeat the transition that just arrived. Compare
+      // with the previous one only: a genuine second handoff of the same work is
+      // real run history and must stay visible.
+      const key = handoffKey(event.from, event.to, event.message)
+      const last = state.handoffs[state.handoffs.length - 1]
+      if (last && handoffKey(last.from, last.to, last.message) === key) {
+        return state
+      }
       return {
         ...state,
+        // The hander-off's text ("handing off to…") is narration, not the
+        // answer. A host that gets the work back starts writing clean.
+        answer: event.from.some((id) => isAnswerNode(state, id)) ? '' : state.answer,
         handoffs: [
           ...state.handoffs,
           {
@@ -226,10 +282,11 @@ export function reduceWorkflowEvent(
             from: event.from,
             to: event.to,
             message: event.message,
-            at: Date.now(),
+            at: event.at ?? nextAt(state),
           },
         ],
       }
+    }
 
     case 'node.completed':
       return updateNode(state, event.nodeId, (node) => ({

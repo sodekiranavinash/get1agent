@@ -23,6 +23,7 @@ from agentflow.hitl import (
     question_from_interrupt,
     tool_use_id_from_interrupt_id,
 )
+from agentflow.citations import AnswerSanitizer
 from agentflow.identity import resolve_user_id
 from agentflow.memory import (
     build_forget_tool,
@@ -31,6 +32,8 @@ from agentflow.memory import (
     build_save_memory_tool,
     memory_can_save,
     memory_enabled as memory_is_enabled,
+    memory_max_entries,
+    memory_previews,
 )
 from agentflow.models import (
     DEFAULT_CONTEXT_WINDOW,
@@ -172,6 +175,24 @@ def _history_messages(messages: list[dict[str, Any]] | None) -> list[dict[str, A
         if text:
             history.append({"role": role, "content": [{"text": text}]})
     return history
+
+
+async def _memory_frame(manager: Any, query: str) -> dict[str, Any] | None:
+    """The ``memory`` frame for this run (what was retrieved, and how near it was).
+
+    Never fails the run: memory is an optional context source, and a retrieval
+    error must not turn into a failed answer.
+    """
+    try:
+        entries = await manager.search(
+            query, {"max_search_results": memory_max_entries()}
+        )
+    except Exception:  # noqa: BLE001 - observability must never break a run
+        return None
+    previews = memory_previews(entries, limit=240)
+    if not previews:
+        return None
+    return {"type": "memory", "count": len(previews), "entries": previews}
 
 
 async def _count(
@@ -480,11 +501,15 @@ async def run_agent_stream(payload: Any, context: Any) -> AsyncIterator[dict[str
                 guardrail=resolved_guardrail,
             )
         )
+        # Run-global citation counter, shared with the tool builders so the
+        # answer filter below knows which `[n]` markers a tool actually produced.
+        citation_counter: dict[str, int] = {"n": 0}
         tools = build_tools(
             config,
             user_id,
             agent_config,
             [kb["name"] for kb in knowledge],
+            counter=citation_counter,
             guard=guard,
             session_id=conversation_id,
         )
@@ -645,6 +670,20 @@ async def run_agent_stream(payload: Any, context: Any) -> AsyncIterator[dict[str
                 resume_responses = recovered
                 execution = recovered
 
+        # Show what memory was actually retrieved for this run. Injected memory is
+        # re-sent on every model call but was invisible in the timeline, so a
+        # model reciting a stored preference read as an unexplained hallucination.
+        # The manager memoises the search, so the injection path reuses this one.
+        if memory_manager is not None and memory_enabled:
+            memory_event = await _memory_frame(
+                memory_manager,
+                execution if isinstance(execution, str) else user_input,
+            )
+            if memory_event:
+                _record(recorded, memory_event)
+                yield memory_event
+
+        answer_filter = AnswerSanitizer(lambda: citation_counter["n"])
         seen_tool_uses: set[str] = set()
         last_inputs: dict[str, Any] = {}
 
@@ -670,6 +709,15 @@ async def run_agent_stream(payload: Any, context: Any) -> AsyncIterator[dict[str
                 continue
 
             for normalized in normalize_many(event):
+                # The model's citation markers are not always real: it prints
+                # `[n]` for a source the run never returned and tags memory facts
+                # `[memory]`. Filter both here so the stream and the persisted
+                # turn carry the same (honest) text.
+                if normalized.get("type") == "text":
+                    cleaned = answer_filter.feed(str(normalized.get("data") or ""))
+                    if not cleaned:
+                        continue
+                    normalized = {**normalized, "data": cleaned}
                 # The `ask_user` call is rendered as the question card, not a tool
                 # row in the run timeline.
                 if (
@@ -717,6 +765,13 @@ async def run_agent_stream(payload: Any, context: Any) -> AsyncIterator[dict[str
                     run_usage = normalized.get("usage") or {}
                 _record(recorded, normalized)
                 yield normalized
+
+        # A marker split across the last two chunks is still in the filter.
+        tail = answer_filter.flush()
+        if tail:
+            tail_frame = {"type": "text", "data": tail}
+            _record(recorded, tail_frame)
+            yield tail_frame
 
         # Capture the trace id + public URL (marking the trace public) while the
         # root observation is still recording, then tell the client about it so
@@ -843,6 +898,7 @@ async def run_agent_stream(payload: Any, context: Any) -> AsyncIterator[dict[str
                         "runId": run_id,
                         "question": original_input,
                         "model": resolved_model,
+                        "auto": bool(auto_routed),
                         "agentId": agent_id,
                         "agentName": agent_name,
                         "startedAt": started_at,

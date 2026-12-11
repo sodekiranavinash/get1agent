@@ -787,14 +787,18 @@ export function AgentNodeDialog({
                 value={data.providerSecretId ? `provider:${data.providerSecretId}` : 'platform'}
                 onChange={(value) => {
                   if (value === 'platform') {
-                    patch({ providerSecretId: '', model: AGENT_MODELS[0].id })
+                    // Back on the platform gateway: let the runtime route per run.
+                    patch({ providerSecretId: '', model: AUTO_AGENT_MODEL_OPTION.id })
                     return
                   }
                   const secretId = value.slice('provider:'.length)
                   const secret = providerSecrets.find((entry) => entry.id === secretId)
+                  // A provider needs a concrete model — never "auto".
+                  const fallbackModel =
+                    data.model && data.model !== AUTO_AGENT_MODEL_OPTION.id ? data.model : ''
                   patch({
                     providerSecretId: secretId,
-                    model: secret?.defaultModel || data.model || '',
+                    model: secret?.defaultModel || secret?.models?.[0] || fallbackModel,
                   })
                 }}
                 options={[
@@ -827,7 +831,7 @@ export function AgentNodeDialog({
                 ) : (
                   <LineSelect
                     label="Model"
-                    value={data.model ?? AGENT_MODELS[0].id}
+                    value={data.model ?? AUTO_AGENT_MODEL_OPTION.id}
                     onChange={(value) => patch({ model: value })}
                     options={[
                       { value: AUTO_AGENT_MODEL_OPTION.id, label: AUTO_AGENT_MODEL_OPTION.label },

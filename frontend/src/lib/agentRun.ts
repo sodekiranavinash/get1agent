@@ -65,6 +65,8 @@ export type AgentSource = {
   /** Web sources: preview assets returned by the search provider. */
   favicon?: string
   image?: string
+  /** Web sources: publication date (ISO-8601 UTC) when the provider reports one. */
+  publishedAt?: string | null
   /**
    * In-app page this source documents, when the source is platform knowledge.
    * AI Assistant links it; the agent chat carousel does not use it.
@@ -76,6 +78,22 @@ export type AgentSource = {
 export type AgentSkillRef = {
   id?: string
   name: string
+}
+
+/**
+ * One long-term memory record injected into this run.
+ *
+ * Retrieved by similarity and re-sent on every model call, so an answer that
+ * recites a stored preference reads as hallucination unless the run says what
+ * memory was in context.
+ */
+export type AgentMemoryRef = {
+  /** The record text (already capped by the runtime). */
+  text: string
+  /** Cosine similarity to the user's ask (0–1), when the store reports it. */
+  score?: number | null
+  /** The store that supplied it. */
+  store?: string
 }
 
 /** A storage file attached to a run (downloaded and extracted server-side). */
@@ -137,6 +155,7 @@ export type AgentRunEvent =
       auto?: { selected: string }
     }
   | { type: 'skills'; skills?: AgentSkillRef[] }
+  | { type: 'memory'; count?: number; entries?: AgentMemoryRef[] }
   | { type: 'attachments'; files?: AgentAttachmentRef[] }
   | { type: 'plan.started' }
   | {

@@ -30,7 +30,7 @@ import {
   isGeneration,
   lastUserMessage,
   substituteVariables,
-  type PlaygroundJudgement,
+  type PlaygroundJudgeResult,
   type PlaygroundMessage,
   type PlaygroundObservation,
   type PlaygroundRunResult,
@@ -81,7 +81,7 @@ export function PlaygroundPage() {
   const [originalOutput, setOriginalOutput] = useState('')
   const [results, setResults] = useState<PlaygroundRunResult[]>([])
   const [reference, setReference] = useState('')
-  const [judgement, setJudgement] = useState<PlaygroundJudgement | null>(null)
+  const [judgement, setJudgement] = useState<PlaygroundJudgeResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [running, setRunning] = useState(false)
   const [judging, setJudging] = useState(false)
@@ -195,12 +195,12 @@ export function PlaygroundPage() {
     setJudging(true)
     setError('')
     try {
-      const response = await api.post<{ metrics: PlaygroundJudgement }>('/v1/lab/playground/judge', {
+      const response = await api.post<PlaygroundJudgeResult>('/v1/lab/playground/judge', {
         query: lastUserMessage(messages),
         answer: primary.output,
         expectedOutput: reference,
       })
-      setJudgement(response.metrics)
+      setJudgement({ metrics: response.metrics ?? {}, errors: response.errors ?? {} })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'The judge failed.')
     } finally {
@@ -554,40 +554,40 @@ export function PlaygroundPage() {
   )
 }
 
-function JudgementView({ judgement }: { judgement: PlaygroundJudgement }) {
+function JudgementView({ judgement }: { judgement: PlaygroundJudgeResult }) {
+  const metrics = Object.entries(judgement.metrics ?? {})
+  const errors = Object.entries(judgement.errors ?? {})
   return (
     <div className="space-y-2 rounded-lg border border-border bg-canvas/40 p-3">
-      <div className="flex flex-wrap gap-2">
-        {Object.entries(judgement).map(([name, metric]) => (
-          <span
-            key={name}
-            className="rounded-md border border-border bg-surface px-2 py-1 text-[11px] text-muted"
-          >
-            {name.replace(/_/g, ' ')}{' '}
+      {metrics.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {metrics.map(([name, metric]) => (
             <span
-              className={`font-semibold tabular-nums ${
-                metric.value >= 0.6 ? 'text-success' : 'text-warning'
-              }`}
+              key={name}
+              className="rounded-md border border-border bg-surface px-2 py-1 text-[11px] text-muted"
             >
-              {metric.value.toFixed(2)}
-            </span>
-          </span>
-        ))}
-      </div>
-      {judgement.faithfulness?.claims && judgement.faithfulness.claims.length > 0 ? (
-        <ul className="space-y-1">
-          {judgement.faithfulness.claims.map((claim, index) => (
-            <li key={index} className="flex items-start gap-1.5 text-[12px]">
-              <span className={claim.supported ? 'text-success' : 'text-warning'}>
-                {claim.supported ? '✓' : '✗'}
+              {name.replace(/_/g, ' ')}{' '}
+              <span
+                className={`font-semibold tabular-nums ${
+                  metric.value >= 0.6 ? 'text-success' : 'text-warning'
+                }`}
+              >
+                {metric.value.toFixed(2)}
               </span>
-              <span className={claim.supported ? 'text-muted' : 'text-foreground'}>{claim.text}</span>
+            </span>
+          ))}
+        </div>
+      ) : (
+        <p className="text-[12px] text-muted">No metric could be scored.</p>
+      )}
+      {errors.length > 0 ? (
+        <ul className="space-y-0.5">
+          {errors.map(([name, reason]) => (
+            <li key={name} className="text-[11.5px] text-subtle">
+              <span className="text-muted">{name.replace(/_/g, ' ')}</span> — {reason}
             </li>
           ))}
         </ul>
-      ) : null}
-      {judgement.answer_relevance?.reasoning ? (
-        <p className="text-[12px] text-muted">{judgement.answer_relevance.reasoning}</p>
       ) : null}
     </div>
   )

@@ -580,5 +580,149 @@ class MemoryInjectionQueryTests(unittest.TestCase):
         self.assertEqual(len(memory._memory_injection_query(context)), 2000)
 
 
+class MemoryRelevanceTests(unittest.TestCase):
+    """Memory is retrieved by similarity, not "whatever is stored".
+
+    A small user-scoped store made plain top-k useless: a dog's name, favourite
+    colours and a Fibonacci sequence were the five nearest records for a salary
+    question, so every run injected them and a weak model answered with them.
+    """
+
+    class _Vectors:
+        def __init__(self, matches):
+            self.matches = matches
+
+        def query(self, *_args, **_kwargs):
+            return self.matches
+
+    def _store(self, matches):
+        store = memory.DynamoMemoryStore("u_1")
+        store._embed = lambda *_args, **_kwargs: [0.1, 0.2]
+
+        class _Match:
+            def __init__(self, key, score):
+                self.key = key
+                self.score = score
+                self.metadata = {"text": key}
+
+        store._store = lambda: self._Vectors([_Match(key, score) for key, score in matches])
+        return store
+
+    def test_unrelated_records_are_dropped(self):
+        import asyncio
+
+        store = self._store([("my dog Biscuit", 0.31), ("favourite colours red", 0.42), ("employer S&P", 0.88)])
+        entries = asyncio.run(store.search("what salary can I ask for?"))
+
+        self.assertEqual([entry.content for entry in entries], ["employer S&P"])
+
+    def test_a_floor_can_be_tuned_by_env(self):
+        import asyncio
+
+        store = self._store([("my dog Biscuit", 0.31), ("employer S&P", 0.88)])
+        with mock.patch.dict(os.environ, {"AGENT_MEMORY_MIN_SCORE": "0.2"}, clear=False):
+            entries = asyncio.run(store.search("salary"))
+        self.assertEqual(len(entries), 2)
+
+    def test_the_call_cap_is_honoured(self):
+        import asyncio
+
+        store = self._store([("a", 0.9), ("b", 0.8), ("c", 0.7)])
+        entries = asyncio.run(store.search("salary", {"max_search_results": 1}))
+        self.assertEqual([entry.content for entry in entries], ["a"])
+
+    def test_the_managed_store_gets_a_floor_and_a_cap(self):
+        class _StoreStub:
+            writable = True
+            name = "user_memory"
+            description = ""
+            max_search_results = 3
+            extraction = True
+
+            async def add(self, *_args, **_kwargs):
+                return ""
+
+            async def search(self, *_args, **_kwargs):
+                return []
+
+        with mock.patch(
+            "bedrock_agentcore.memory.integrations.strands.memorystore.AgentCoreMemoryStore",
+            return_value=_StoreStub(),
+        ) as ctor:
+            manager = memory.build_memory_manager(
+                _config(memory_backend="agentcore", memory_id="mem-123"),
+                "u_1",
+                session_id="7",
+            )
+
+        kwargs = ctor.call_args.kwargs
+        self.assertEqual(kwargs["max_search_results"], memory.memory_max_entries())
+        self.assertEqual(kwargs["min_score"], memory.memory_min_score())
+        self.assertEqual(kwargs["over_fetch_factor"], memory.memory_over_fetch_factor())
+        self.assertEqual(manager._injection_config["max_entries"], memory.memory_max_entries())
+
+    def test_the_injected_block_caps_and_escapes_a_record(self):
+        entry = memory._entry("<b>" + "a" * 2000, {"score": 0.9}, "user_memory")
+
+        class _Context:
+            entries = [entry]
+
+        rendered = memory._injection_format(_Context())
+        self.assertLess(len(rendered), 900)
+        self.assertIn("&lt;b&gt;", rendered)
+        self.assertIn('source="user_memory"', rendered)
+
+    def test_previews_are_small_and_carry_the_score(self):
+        entry = memory._entry("x" * 500, {"score": 0.87}, "user_memory")
+        previews = memory.memory_previews([entry], limit=50)
+        self.assertEqual(len(previews), 1)
+        self.assertEqual(previews[0]["score"], 0.87)
+        self.assertEqual(len(previews[0]["text"]), 50)
+
+
+class MemoryFrameTests(unittest.IsolatedAsyncioTestCase):
+    """The run says which memory it injected.
+
+    Injected memory was invisible, so an answer that recited a stored dog name
+    looked like an unexplained hallucination; the transcript had no frame, log or
+    trace naming it.
+    """
+
+    async def test_lists_what_was_retrieved(self) -> None:
+        from agentflow import run as run_module
+
+        class _Manager:
+            async def search(self, query, options=None):
+                self.query = query
+                return [memory._entry("prefers remote roles", {"score": 0.91}, "user_memory")]
+
+        manager = _Manager()
+        frame = await run_module._memory_frame(manager, "which roles?")
+
+        self.assertEqual(manager.query, "which roles?")
+        self.assertEqual(frame["type"], "memory")
+        self.assertEqual(frame["count"], 1)
+        self.assertEqual(frame["entries"][0]["text"], "prefers remote roles")
+        self.assertEqual(frame["entries"][0]["score"], 0.91)
+
+    async def test_a_search_failure_is_not_a_run_failure(self) -> None:
+        from agentflow import run as run_module
+
+        class _Broken:
+            async def search(self, *_args, **_kwargs):
+                raise RuntimeError("memory down")
+
+        self.assertIsNone(await run_module._memory_frame(_Broken(), "q"))
+
+    async def test_no_entries_means_no_frame(self) -> None:
+        from agentflow import run as run_module
+
+        class _Empty:
+            async def search(self, *_args, **_kwargs):
+                return []
+
+        self.assertIsNone(await run_module._memory_frame(_Empty(), "q"))
+
+
 if __name__ == "__main__":
     unittest.main()

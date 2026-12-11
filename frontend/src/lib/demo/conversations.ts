@@ -101,6 +101,8 @@ const researchEvents = [
     runId: 'run_9f3a1c2e',
     agentId: IDS.agentResearch,
     sessionId: '1042-0000000000000000000000000000000',
+    model: 'deepseek-v4-flash-vision-exp',
+    auto: { selected: 'deepseek-v4-flash-vision-exp' },
   },
   {
     type: 'skills',
@@ -225,6 +227,8 @@ const researchFollowUpEvents = [
     runId: 'run_2b7d4e11',
     agentId: IDS.agentResearch,
     sessionId: '1042-0000000000000000000000000000000',
+    model: 'deepseek-v4-flash-vision-exp',
+    auto: { selected: 'deepseek-v4-flash-vision-exp' },
   },
   {
     type: 'skills',
@@ -293,6 +297,7 @@ const supportEvents = [
     runId: 'run_3d7e9b1f',
     agentId: IDS.agentSupport,
     sessionId: '1041-0000000000000000000000000000000',
+    model: 'glm-5.3-flash',
   },
   { type: 'skills', skills: [{ id: IDS.skillTriage, name: 'ticket-triage' }] },
   { type: 'plan.started' },
@@ -388,6 +393,7 @@ const workflowEvents = [
     workflowId: IDS.workflowResearchTeam,
     sessionId: '1040-0000000000000000000000000000000',
     mode: 'graph',
+    model: 'glm-5.3-flash',
   },
   {
     type: 'workflow',
@@ -516,6 +522,7 @@ const contractEvents = [
     runId: 'run_7a6b5c4d',
     agentId: IDS.agentContract,
     sessionId: '1039-0000000000000000000000000000000',
+    model: 'gpt-5.6-luna',
   },
   {
     type: 'attachments',
@@ -586,6 +593,7 @@ const analystEvents = [
     runId: 'run_da_2026',
     agentId: IDS.agentDataAnalyst,
     sessionId: 'live-analyst',
+    model: 'kimi-k2.6',
   },
   { type: 'skills', skills: [{ id: IDS.skillSql, name: 'sql-analysis' }] },
   { type: 'plan.started' },
@@ -718,12 +726,14 @@ const supportSwarmEvents = [
     workflowId: IDS.workflowSupportTriage,
     sessionId: 'live-swarm',
     mode: 'swarm',
+    model: 'mimo-v2.5',
+    auto: { selected: 'mimo-v2.5' },
   },
   {
     type: 'workflow',
     mode: 'swarm',
     nodes: [
-      { id: 'host', name: 'Host', agentName: 'Host', model: 'mimo-v2.5', role: 'host', stage: 'host' },
+      { id: 'host', name: 'Host', agentName: 'Host', model: 'mimo-v2.5', role: 'host', stage: 'dispatch' },
       {
         id: 'support-copilot',
         name: 'support-copilot',
@@ -731,31 +741,37 @@ const supportSwarmEvents = [
         model: 'glm-5.3-flash',
         role: 'agent',
       },
+      {
+        id: 'host-synth',
+        name: 'Host',
+        agentName: 'Host',
+        model: 'mimo-v2.5',
+        role: 'host',
+        stage: 'synthesis',
+      },
     ],
   },
   { type: 'node.started', nodeId: 'host', nodeName: 'Host', agentName: 'Host', at: 0 },
   {
-    type: 'node.stream',
-    nodeId: 'host',
-    event: {
-      type: 'tool.start',
-      name: 'handoff_to_agent',
-      toolUseId: 'toolu_sw1',
-      input: { to: 'support-copilot', message: 'Customer says the invoice total looks wrong.' },
-    },
+    type: 'plan',
+    model: 'zai.glm-4.7-flash',
+    steps: [
+      {
+        nodeId: 'support-copilot',
+        agentName: 'support-copilot',
+        task: 'Answer the billing question from the support handbook.',
+      },
+    ],
+    at: 600,
   },
-  {
-    type: 'node.stream',
-    nodeId: 'host',
-    event: {
-      type: 'tool.result',
-      toolUseId: 'toolu_sw1',
-      status: 'success',
-      data: 'Handed off to support-copilot.',
-    },
-  },
-  { type: 'node.handoff', from: ['host'], to: ['support-copilot'], message: 'Billing question' },
   { type: 'node.completed', nodeId: 'host', status: 'completed', at: 900 },
+  {
+    type: 'node.handoff',
+    from: ['host'],
+    to: ['support-copilot'],
+    message: 'Answer the billing question from the support handbook.',
+    at: 900,
+  },
   { type: 'node.started', nodeId: 'support-copilot', at: 900 },
   {
     type: 'node.stream',
@@ -792,10 +808,10 @@ const supportSwarmEvents = [
     },
   },
   { type: 'node.completed', nodeId: 'support-copilot', status: 'completed', at: 6_100 },
-  { type: 'node.started', nodeId: 'host', nodeName: 'Host', agentName: 'Host', at: 6_100 },
+  { type: 'node.started', nodeId: 'host-synth', nodeName: 'Host', agentName: 'Host', at: 6_100 },
   {
     type: 'node.stream',
-    nodeId: 'host',
+    nodeId: 'host-synth',
     event: {
       type: 'text',
       data: `The invoice looks higher because the plan change is **prorated from the change date**, so one cycle includes both the old and new amounts [1].
@@ -805,7 +821,7 @@ const supportSwarmEvents = [
 - For a goodwill credit, escalate to billing with the invoice id.`,
     },
   },
-  { type: 'node.completed', nodeId: 'host', status: 'completed', at: 8_400 },
+  { type: 'node.completed', nodeId: 'host-synth', status: 'completed', at: 8_400 },
   { type: 'trace', traceId: 'b2c3d4e5f60718293a4b5c6d7e8f9012', traceUrl: '/v1/traces/demo.swarm' },
   {
     type: 'run.completed',
@@ -835,6 +851,7 @@ const vendorDiligenceEvents = [
     workflowId: IDS.workflowVendorDiligence,
     sessionId: '1040-0000000000000000000000000000000',
     mode: 'graph',
+    model: 'glm-5.3-flash',
   },
   {
     type: 'workflow',

@@ -369,6 +369,10 @@ ROUTES = {
         ("GET", "/v1/admin/ai-assistant/conversations"),
         ("GET", "/v1/admin/ai-assistant/conversations/{userId}/{conversationId}"),
         ("GET", "/v1/admin/ai-assistant/evaluations"),
+        ("POST", "/v1/admin/ai-assistant/evaluations"),
+        ("GET", "/v1/admin/ai-assistant/evaluations/{runId}"),
+        ("DELETE", "/v1/admin/ai-assistant/evaluations/{runId}"),
+        ("GET", "/v1/admin/ai-assistant/evaluations/{runId}/cases/{caseId}"),
         ("GET", "/v1/admin/ai-assistant/knowledge"),
         ("POST", "/v1/admin/ai-assistant/knowledge/reingest"),
     ],
@@ -1118,6 +1122,11 @@ def main() -> int:
             "CUSTOM_TOOLS_GENERATE_ASYNC_TIMEOUT_SECONDS", "240"
         ),
         "USER_API_FUNCTION_NAME": FUNCTIONS["user_api"],
+        # AI Assistant evaluation: locally the assistant is a compose service, not
+        # a Lambda, so the worker calls its local bridge (the same handler, via the
+        # `/internal/invoke` route `main.py` exposes for a direct-invoke payload).
+        "AI_ASSISTANT_URL": os.environ.get("AI_ASSISTANT_URL", "http://ai-assistant:8091"),
+        "AI_ASSISTANT_SCOPE": "platform",
         # User memory: the local fallback store (DynamoDB + S3 Vectors). The
         # managed AgentCore Memory is not emulated by Floci.
         "MEMORY_BACKEND": os.environ.get("MEMORY_BACKEND", "dynamo"),
@@ -1135,10 +1144,10 @@ def main() -> int:
         # answer/judge through Amazon Bedrock (Converse).
         "KNOWLEDGE_MCP_FUNCTION": FUNCTIONS["knowledge_mcp"],
         "EVAL_ANSWER_MODEL": os.environ.get(
-            "EVAL_ANSWER_MODEL", "amazon.nova-2-lite-v1:0"
+            "EVAL_ANSWER_MODEL", "global.amazon.nova-2-lite-v1:0"
         ),
         "EVAL_JUDGE_MODEL": os.environ.get(
-            "EVAL_JUDGE_MODEL", "amazon.nova-2-lite-v1:0"
+            "EVAL_JUDGE_MODEL", "global.amazon.nova-2-lite-v1:0"
         ),
         "EVAL_MAX_CASES_PER_RUN": os.environ.get("EVAL_MAX_CASES_PER_RUN", "20"),
         "AWS_REGION": REGION,
@@ -1340,6 +1349,12 @@ def main() -> int:
         layers=[],
         environment={
             **ddb_env,
+            "S3_BUCKET": BUCKET,
+            "S3_REGION": REGION,
+            # AI Assistant evaluation: create the run here, start the RAGAS
+            # worker on user-api, and read case artifacts from S3.
+            "USER_API_FUNCTION": FUNCTIONS["user_api"],
+            "AI_ASSISTANT_SCOPE": "platform",
             "MCP_FUNCTIONS": ",".join(
                 [
                     FUNCTIONS["knowledge_mcp"],

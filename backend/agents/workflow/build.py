@@ -4,15 +4,17 @@ The workflow's **input card is its host agent**: it owns the workflow system
 prompt, the starting query and its own model, and it is never one of the saved
 agents. Both modes use it:
 
-* **Swarm** — the host is the swarm entry point and hands off to the saved agents
-  with the injected ``handoff_to_agent`` tool.
+* **Swarm** — the order is decided at run time: a planner turns the request into
+  ordered (agent, task) steps, the runtime executes every step, and the host
+  synthesizes the answer from their results (see :mod:`workflow.swarm`).
 * **Graph** — the host dispatches (its brief becomes the entry agents' input),
   the saved agents run along the wired edges, then a second host pass synthesizes
   their outputs into the final answer.
 
 Every saved agent node becomes a Strands ``Agent`` whose model, tools and prompt
 come from the referenced agent (with the node's overrides applied). The
-orchestration itself is delegated to Strands; this module only assembles it.
+orchestration itself is delegated to Strands for graph and to
+:mod:`workflow.swarm` for swarm; this module only assembles the agents.
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ HOST_SYNTH_NODE_ID = "host-synth"
 DEFAULT_HOST_PROMPT = prompt_text("workflow/host.default")
 DEFAULT_MEMBER_PROMPT = prompt_text("workflow/member.default")
 
-_SWARM_HOST_INSTRUCTION = prompt_text("workflow/host.swarm")
+_SWARM_SYNTH_INSTRUCTION = prompt_text("workflow/host.swarm-synthesize")
 
 _GRAPH_DISPATCH_INSTRUCTION = prompt_text("workflow/host.graph-dispatch")
 
@@ -72,6 +74,10 @@ def _graph_block() -> str:
 # Members are intermediate steps, not the final responder. This frames their
 # role; the length/depth of each result follows that agent's own answer mode.
 _MEMBER_RESULT_INSTRUCTION = prompt_text("workflow/member.result")
+
+# In a swarm a member is one planned step of a team run, not a responder: it
+# does its task and returns the result for the host's synthesis.
+_SWARM_MEMBER_INSTRUCTION = prompt_text("workflow/member.swarm")
 
 
 def _build_prompt(
@@ -197,6 +203,27 @@ def workflow_needs_routing(
     return False
 
 
+def host_model_id(
+    workflow_config: dict[str, Any],
+    overrides: dict[str, Any] | None = None,
+    auto_model: str | None = None,
+) -> str:
+    """The model the host actually runs on for this request.
+
+    A concrete chat-composer pick wins over both the saved host model and
+    automatic routing; ``auto`` uses the routed model; otherwise the saved host
+    model. The plan/runtime uses this so the run frame and the stored turn name
+    the model the answer really came from.
+    """
+    input_config = workflow_config.get("input") or {}
+    override_model = str((overrides or {}).get("model") or "").strip()
+    if override_model and not is_auto_model(override_model):
+        return resolve_model_id(override_model)
+    if auto_model and is_auto_model(override_model or input_config.get("model")):
+        return auto_model
+    return resolve_model_id(input_config.get("model"))
+
+
 def _host_config(
     workflow_config: dict[str, Any],
     output_format: str,
@@ -205,10 +232,7 @@ def _host_config(
 ) -> tuple[dict[str, Any], str]:
     input_config = workflow_config.get("input") or {}
     prompt = str(input_config.get("prompt") or "").strip() or DEFAULT_HOST_PROMPT
-    if auto_model and is_auto_model(input_config.get("model")):
-        model_id = auto_model
-    else:
-        model_id = resolve_model_id(input_config.get("model"))
+    model_id = host_model_id(workflow_config, overrides, auto_model)
     base: dict[str, Any] = {
         "prompt": prompt,
         "output": {"format": output_format, "instructions": ""},
@@ -300,7 +324,10 @@ def build_node_agents(
         config, user_id, workflow_config, agent_ids
     )
     mode = workflow_config.get("mode") or "graph"
-    extra = _team_block(specs) if mode == "swarm" else _graph_block()
+    if mode == "swarm":
+        extra = f"{_team_block(specs)}\n\n{_SWARM_MEMBER_INSTRUCTION}"
+    else:
+        extra = _graph_block()
     extra = f"{extra}\n\n{_MEMBER_RESULT_INSTRUCTION}"
 
     built: list[dict[str, Any]] = []
@@ -433,11 +460,14 @@ def build_workflow(
     managers: list[Any] | None = None,
     auto_model: str | None = None,
     specs: list[dict[str, Any]] | None = None,
+    planner_model: str | None = None,
 ) -> tuple[Any, str, list[dict[str, Any]]]:
     """Build the orchestrator.
 
     Returns ``(orchestrator, mode, nodes)`` where ``nodes`` is the ordered node
-    metadata (hosts first/last around the members) the client renders.
+    metadata (hosts first/last around the members) the client renders. In graph
+    mode ``orchestrator`` is the Strands ``Graph``; in swarm mode it is the
+    ``{"planner", "members", "synth"}`` bundle :mod:`workflow.swarm` executes.
     ``auto_model`` replaces an ``auto`` host/member model with the model chosen
     for this run; ``specs`` lets the caller pass already-resolved nodes.
     """
@@ -482,36 +512,38 @@ def build_workflow(
     ]
 
     if mode == "swarm":
-        from strands.multiagent import Swarm
+        # A swarm has no wired edges, so its order is decided at run time — but
+        # it is *decided* (one planner call), not improvised by a host that may
+        # never hand off. The runtime then executes every planned step and the
+        # synthesizer writes the answer from what they produced.
+        from workflow.swarm import build_planner
 
-        host_memory = (
+        # The workflow's saved planner model (builder) or the composer's per-run
+        # pick; empty means the platform planner model.
+        planner = build_planner(
+            config,
+            conversation_id,
+            planner_model
+            or str((workflow_config.get("input") or {}).get("plannerModel") or "").strip()
+            or None,
+        )
+        synth_memory = (
             _collect(managers, _build_memory(config, user_id, conversation_id))
             if memory
             else None
         )
-        host = _make_host(
+        synth = _make_host(
             config,
             conversation_id,
             host_model,
             base,
-            name=HOST_NODE_ID,
-            extra=_SWARM_HOST_INSTRUCTION + "\n\n" + _team_block(members),
+            name=HOST_SYNTH_NODE_ID,
+            extra=_SWARM_SYNTH_INSTRUCTION,
             output_instructions=output_instructions,
             output_format=output_format,
-            human_in_loop=human_in_loop,
-            allow_new_questions=allow_new_questions,
             guardrail=workflow_guardrail,
             user_id=user_id,
-            memory=host_memory,
-        )
-        nodes = [host] + [member["agent"] for member in members]
-        swarm = Swarm(
-            nodes=nodes,
-            entry_point=host,
-            max_handoffs=max(8, len(nodes) * 3),
-            max_iterations=max(8, len(nodes) * 3),
-            execution_timeout=900.0,
-            node_timeout=300.0,
+            memory=synth_memory,
         )
         meta.insert(
             0,
@@ -520,10 +552,19 @@ def build_workflow(
                 "agentName": "Host",
                 "model": host_model,
                 "role": "host",
-                "stage": "host",
+                "stage": "dispatch",
             },
         )
-        return swarm, mode, meta
+        meta.append(
+            {
+                "nodeId": HOST_SYNTH_NODE_ID,
+                "agentName": "Host",
+                "model": host_model,
+                "role": "host",
+                "stage": "synthesis",
+            }
+        )
+        return {"planner": planner, "members": members, "synth": synth}, mode, meta
 
     dispatch = _make_host(
         config,

@@ -45,6 +45,8 @@ export type WorkflowNodeData = {
   prompt?: string
   /** Input/host node: the host's model. */
   model?: string
+  /** Input/host node: the swarm planner's model (empty = platform default). */
+  plannerModel?: string
   /** Input/host node: the workflow's guardrail (host + fallback for members). */
   guardrailEnabled?: boolean
   guardrailId?: string
@@ -107,7 +109,13 @@ export type WorkflowConfig = {
   version: number
   mode: WorkflowMode
   /** The input card is the host agent: its query, system prompt and model. */
-  input: { query: string; prompt: string; model: string }
+  input: {
+    query: string
+    prompt: string
+    model: string
+    /** Swarm only: the model that plans the run (empty = platform default). */
+    plannerModel?: string
+  }
   output: { format: AgentOutputFormat; instructions: string }
   /** Stored on the workflow; the schedule node is attached to the host. */
   schedule: AgentSchedule
@@ -127,6 +135,8 @@ export type Workflow = {
   agentCount: number
   agentIds: string[]
   nodeCount: number
+  /** Swarm only: the saved planner model (empty = platform default). */
+  plannerModel?: string
   schedule: AgentSchedule | null
   verifiedAt: string | null
   lastRunAt: string | null
@@ -312,7 +322,15 @@ export function structuralNode(
 ): WorkflowGraphNode {
   const data: WorkflowNodeData =
     kind === 'input'
-      ? { kind, query: '', prompt: '', model: DEFAULT_AGENT_MODEL, guardrailEnabled: true, guardrailId: '' }
+      ? {
+          kind,
+          query: '',
+          prompt: '',
+          model: DEFAULT_AGENT_MODEL,
+          plannerModel: '',
+          guardrailEnabled: true,
+          guardrailId: '',
+        }
       : kind === 'schedule'
         ? { kind, schedule: { ...DEFAULT_AGENT_SCHEDULE } }
         : { kind, format: 'markdown', instructions: '' }
@@ -357,7 +375,7 @@ export function defaultWorkflowGraph(): WorkflowConfig {
   return {
     version: WORKFLOW_CONFIG_VERSION,
     mode: 'graph',
-    input: { query: '', prompt: '', model: DEFAULT_AGENT_MODEL },
+    input: { query: '', prompt: '', model: DEFAULT_AGENT_MODEL, plannerModel: '' },
     output: { format: 'markdown', instructions: '' },
     schedule: { ...DEFAULT_AGENT_SCHEDULE },
     guardrail: { enabled: true, id: '' },
@@ -443,6 +461,7 @@ export function graphFromConfig(config: WorkflowConfig): WorkflowConfig {
       query: '',
       prompt: config.input?.prompt ?? '',
       model: config.input?.model ?? DEFAULT_AGENT_MODEL,
+      plannerModel: config.input?.plannerModel ?? '',
     },
     output: config.output ?? { format: 'markdown', instructions: '' },
     schedule: config.schedule ?? { ...DEFAULT_AGENT_SCHEDULE },
@@ -469,6 +488,7 @@ export function configFromGraph(
       query: '',
       prompt: inputNode?.data.prompt ?? '',
       model: inputNode?.data.model ?? DEFAULT_AGENT_MODEL,
+      plannerModel: inputNode?.data.plannerModel ?? '',
     },
     output: {
       format: outputNode?.data.format ?? 'markdown',

@@ -7,7 +7,10 @@ the most recent results intact. The Agent's own message list (and therefore the
 S3 session and the conversation transcript) is never modified.
 
 Knowledge results are exempt: they are the user's grounding data and the
-knowledge tool deliberately returns page-sized context.
+knowledge tool deliberately returns page-sized context. Computed results get a
+higher cap for the same reason: a salary conversion lives in the *tail* of a
+code-interpreter payload, so the default cap could cut off the one number the
+answer needed and leave the model with nothing but injected memory.
 
 Knobs:
 
@@ -16,6 +19,8 @@ Knobs:
   ``AGENT_TOOL_RESULT_KEEP_FULL`` (default 2) results. Recent results get a
   larger budget but are still capped, so one huge web-search payload (or a
   ``text=true`` fetch) can never flood the context.
+* ``AGENT_TOOL_RESULT_NUMERIC_CHARS`` (default 12000) — floor for the cap
+  applied to computed/numeric tools (``HIGH_CAP_TOOLS``), old or recent.
 """
 
 from __future__ import annotations
@@ -26,6 +31,10 @@ from typing import Any
 
 # Tool results that are the user's grounding data and must not be truncated.
 EXEMPT_TOOLS = frozenset({"search-user-knowledge-bases", "get-user-knowledge-bases"})
+
+# Computed results: the numbers an answer is built from, often late in the
+# payload. Capped, but at a much higher budget than prose tool output.
+HIGH_CAP_TOOLS = frozenset({"code-interpreter"})
 
 TRUNCATION_MARKER = "\n…[truncated to save context]"
 
@@ -49,6 +58,13 @@ def _recent_chars() -> int:
         return int(os.environ.get("AGENT_TOOL_RESULT_RECENT_CHARS") or "6000")
     except ValueError:
         return 6000
+
+
+def _numeric_chars() -> int:
+    try:
+        return int(os.environ.get("AGENT_TOOL_RESULT_NUMERIC_CHARS") or "12000")
+    except ValueError:
+        return 12000
 
 
 def _tool_names(messages: list[dict[str, Any]]) -> dict[str, str]:
@@ -146,9 +162,15 @@ def trim_tool_results(
                 continue
             result = dict(block.get("toolResult") or {})
             use_id = str(result.get("toolUseId") or "")
-            if names.get(use_id) in EXEMPT_TOOLS:
+            name = names.get(use_id)
+            if name in EXEMPT_TOOLS:
                 new_content.append(block)
                 continue
+            # A computed result keeps its numbers even when it is an older step:
+            # the answer cites them, so truncating them to prose size leaves the
+            # model with no evidence and makes a memory record look like one.
+            if name in HIGH_CAP_TOOLS:
+                cap = max(cap, _numeric_chars())
             result["content"] = _truncate_value(result.get("content"), cap)
             new_block = dict(block)
             new_block["toolResult"] = result

@@ -291,6 +291,10 @@ floci-artifacts:
 		echo "✓ All Lambda artifacts present (run 'make floci-reload' after code changes)"; \
 	fi
 
+# Start the stack. `--build` is deliberate: the agent and AI Assistant images
+# bake the repo (main.py, handler.py, src, packages), so serving a stale image
+# while the source looks right is exactly how a new route 404s at runtime.
+# Docker's layer cache makes an unchanged rebuild cheap.
 floci-up: floci-env
 	@# Forward real AWS credentials from the host chain (env, ~/.aws, SSO) to the
 	@# Floci container so non-emulated services (Bedrock) work locally. Skipped
@@ -300,7 +304,7 @@ floci-up: floci-env
 		echo "⚠️  No AWS credentials found (env or ~/.aws) — the agent runtime's Bedrock calls will fail with UnrecognizedClientException."; \
 		echo "    Run 'aws sso login' (or configure ~/.aws), then re-run 'make floci-up'."; \
 	fi; \
-	$(COMPOSE) up -d
+	$(COMPOSE) up -d --build
 
 floci-wait:
 	bash infra/local/floci/wait.sh

@@ -70,10 +70,10 @@ const GRAPH_PHASES: Phase[] = [
 ]
 
 const SWARM_PHASES: Phase[] = [
-  { active: ['host'], label: 'Host starts', detail: 'The host owns the prompt and the question.' },
-  { active: ['a'], label: 'Handoff → Docs', detail: 'Control passes with handoff_to_agent.' },
-  { active: ['b'], label: 'Handoff → Market', detail: 'Docs passes control to Market.' },
-  { active: ['answer'], label: 'Answer', detail: 'The last agent returns the final answer.' },
+  { active: ['host'], label: 'Plan', detail: 'The host splits the question into ordered agent steps.' },
+  { active: ['a'], label: 'Step → Docs', detail: 'Docs is given its own task from the plan.' },
+  { active: ['b'], label: 'Step → Market', detail: 'Market runs next, with the earlier result in hand.' },
+  { active: ['answer'], label: 'Answer', detail: 'The host writes the answer from both results.' },
 ]
 
 const MODE_MS = 7500

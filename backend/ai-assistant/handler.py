@@ -28,6 +28,7 @@ Environment:
     AI_ASSISTANT_TURN_BUDGET_SECONDS  soft ceiling before a turn gives up (24)
     AI_ASSISTANT_MODEL             answer model for the direct path
     AI_ASSISTANT_CLASSIFIER_MODEL  classifier model
+    AI_ASSISTANT_EVAL_TURN_TIMEOUT_SECONDS  one eval turn's ceiling (25)
     BEDROCK_REGION                 Bedrock region
 """
 
@@ -65,6 +66,109 @@ MAX_ANSWER_CHARS = 8_000
 MAX_RESPONSE_BYTES = 5_000_000
 
 DEFAULT_TURN_BUDGET_SECONDS = 24.0
+
+
+# --------------------------------------------------------------------------- #
+# Internal (evaluation) actions
+# --------------------------------------------------------------------------- #
+
+#: A real API Gateway event always carries ``requestContext``, so a request that
+#: arrived on a public route can never reach these — only a direct Lambda invoke
+#: from an IAM-authorized caller (the evaluation worker) can. That is the whole
+#: gate: no token, no path check, nothing for a caller to spoof.
+def _internal_action(event: dict[str, Any]) -> str:
+    if not isinstance(event, dict) or event.get("requestContext"):
+        return ""
+    return str(event.get("action") or "").strip()
+
+
+def _internal_turn(body: dict[str, Any]) -> dict[str, Any]:
+    """Run one turn for the evaluation worker and return its summary as JSON.
+
+    Deliberately reuses ``run_turn`` — the same classifier, retrieval, tools and
+    prompt a real caller gets — and only skips the parts an eval must not have:
+    no rate limit (the worker owns pacing), no persistence (an eval must not
+    appear in anyone's history) and no SSE wrapper (the worker wants the answer
+    and the passages it was grounded in).
+    """
+    from src.agent import TurnRequest, run_turn  # noqa: PLC0415
+
+    question = str(body.get("question") or "").strip()
+    if not question:
+        return {"ok": False, "error": "question is required"}
+    history = body.get("history")
+    if not isinstance(history, list):
+        history = []
+    model = str(body.get("model") or "").strip()
+    capture: dict[str, Any] = {}
+
+    request = TurnRequest(
+        question=question,
+        history=[item for item in history if isinstance(item, dict)],
+        route=str(body.get("route") or "")[:200],
+        is_guest=False,
+        allow_admin=bool(body.get("allowAdmin")),
+        model=model,
+        surface="eval",
+        use_agent=True,
+        retrieve=True,
+    )
+
+    frames: list[dict[str, Any]] = []
+
+    # The deployed function has a 30s timeout; an eval turn that outlives it dies
+    # without a summary and the worker only sees a function error. Bound it here
+    # so a slow case comes back as a failed case with a reason.
+    try:
+        timeout = float(os.environ.get("AI_ASSISTANT_EVAL_TURN_TIMEOUT_SECONDS") or 25)
+    except ValueError:
+        timeout = 25.0
+
+    async def drive() -> None:
+        async with asyncio.timeout(timeout):
+            async for frame in run_turn(request, capture=capture):
+                frames.append(frame)
+
+    try:
+        asyncio.run(drive())
+    except Exception as exc:  # noqa: BLE001 - report the failure to the worker
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:500]}
+
+    def first(kind: str) -> dict[str, Any] | None:
+        return next((frame for frame in frames if frame.get("type") == kind), None)
+
+    intent = first("ai-assistant.intent") or {}
+    done = first("run.completed")
+    failed = first("run.error")
+    tools = [
+        str(frame.get("name") or "")
+        for frame in frames
+        if frame.get("type") == "tool.result" and frame.get("name")
+    ]
+    return {
+        "ok": done is not None and failed is None,
+        "answer": str((done or {}).get("text") or ""),
+        "sources": (done or {}).get("sources") or [],
+        "usage": (done or {}).get("usage") or {},
+        "latencyMs": int((done or {}).get("latencyMs") or 0),
+        "model": (done or {}).get("model") or model,
+        "stopReason": (done or {}).get("stopReason") or "",
+        "intent": {
+            "kind": intent.get("kind") or "",
+            "intent": intent.get("intent") or "",
+            "confidence": intent.get("confidence"),
+        },
+        "contexts": capture.get("contexts") or [],
+        "linkedRoutes": capture.get("linkedRoutes") or [],
+        "tools": tools,
+        "error": str(capture.get("error") or (failed or {}).get("message") or ""),
+    }
+
+
+def _internal(action: str, body: dict[str, Any]) -> dict[str, Any]:
+    if action == "eval-turn":
+        return _internal_turn(body)
+    return {"ok": False, "error": f"unknown internal action: {action}"}
 
 
 # --------------------------------------------------------------------------- #
@@ -460,6 +564,13 @@ def _guest(event: dict[str, Any]) -> dict[str, Any]:
 
 def lambda_handler(event: dict[str, Any], context: Any = None) -> Any:
     """API Gateway (payload format 2.0, ``AWS_PROXY``) entry point."""
+    # A direct invoke from the evaluation worker carries a private action marker
+    # and never went through the gateway; public requests always have a
+    # `requestContext`, so they cannot reach this branch.
+    action = _internal_action(event)
+    if action:
+        return _internal(action, event)
+
     if not settings.enabled():
         return _error_response(503, "disabled", "AI Assistant is temporarily unavailable.")
 

@@ -1,9 +1,12 @@
 {
   "docAnchors": [
+    "ab-testing",
     "agent-builder",
     "agent-skills",
+    "agent-tests",
     "agents-library",
     "chat",
+    "compare",
     "concepts",
     "dashboard",
     "evaluations",
@@ -44,6 +47,13 @@
     {
       "audience": "user",
       "group": "Pages",
+      "note": "Two generator models on the same retrieved context, with a report naming a winner per metric.",
+      "path": "/ab-testing",
+      "title": "A/B testing"
+    },
+    {
+      "audience": "user",
+      "group": "Pages",
       "note": "Build an agent on a canvas: prompt, model, reasoning, answer mode, knowledge, tools, skills and a schedule.",
       "path": "/agent-builder",
       "title": "Agent builder"
@@ -61,6 +71,13 @@
       "note": "The public agent library: install someone else's published agent as your own copy.",
       "path": "/agent-store",
       "title": "Agents"
+    },
+    {
+      "audience": "user",
+      "group": "Pages",
+      "note": "Run a saved agent on questions with expected tool calls and score it in code \u2014 no LLM judge.",
+      "path": "/agent-tests",
+      "title": "Agent tests"
     },
     {
       "audience": "user",
@@ -86,6 +103,13 @@
     {
       "audience": "user",
       "group": "Pages",
+      "note": "Diff two completed runs metric by metric.",
+      "path": "/compare",
+      "title": "Compare runs"
+    },
+    {
+      "audience": "user",
+      "group": "Pages",
       "note": "Workspace KPIs \u2014 agents, workflows, 30-day tokens, AI credits, recent runs and quick actions.",
       "path": "/dashboard",
       "title": "Dashboard"
@@ -100,7 +124,7 @@
     {
       "audience": "user",
       "group": "Pages",
-      "note": "Datasets, judges and scored runs over your agents.",
+      "note": "RAGAS scoring of a knowledge base over a golden dataset: retriever and generator metrics.",
       "path": "/evaluations",
       "title": "Evaluations"
     },
@@ -275,12 +299,15 @@
   ],
   "paths": [
     "",
+    "/ab-testing",
     "/agent-builder",
     "/agent-skills",
     "/agent-store",
+    "/agent-tests",
     "/architecture",
     "/changelog",
     "/chat",
+    "/compare",
     "/dashboard",
     "/docs",
     "/evaluations",

@@ -107,6 +107,20 @@ def eval_prefix(sub: str, run_id: str) -> str:
     return f"{EVAL_PREFIX}/{sub}/{run_id}/"
 
 
+def ai_assistant_eval_case_key(run_id: str, case_id: str) -> str:
+    """S3 key for one AI Assistant eval case (answer, contexts, per-metric errors).
+
+    Platform-scoped on purpose (the run is the platform's assistant, not one
+    user's), so it sits beside the per-user eval artifacts rather than inside a
+    user's prefix.
+    """
+    return f"{EVAL_PREFIX}/ai-assistant/{run_id}/{case_id}.json"
+
+
+def ai_assistant_eval_prefix(run_id: str) -> str:
+    return f"{EVAL_PREFIX}/ai-assistant/{run_id}/"
+
+
 def mcp_prefix(sub: str) -> str:
     """Every cached remote-MCP artifact for a user (tool schemas)."""
     return f"{MCP_PREFIX}/{sub}/"

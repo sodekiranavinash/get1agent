@@ -22,11 +22,16 @@ export function DatasetDetailDialog({
   onOpenChange,
   onRun,
   onAddCases,
+  onAddQuestion,
+  runLabel = 'Run evaluation',
 }: {
   dataset: EvalDataset | null
   onOpenChange: (open: boolean) => void
   onRun: (dataset: EvalDataset) => void
   onAddCases: (dataset: EvalDataset) => void
+  /** Offer a one-question form (the agent-test surface) beside the JSON paste. */
+  onAddQuestion?: (dataset: EvalDataset) => void
+  runLabel?: string
 }) {
   const api = useApiClient()
   const name = dataset?.datasetId ?? 'none'
@@ -84,11 +89,20 @@ export function DatasetDetailDialog({
           >
             Add cases
           </Button>
+          {onAddQuestion ? (
+            <Button
+              variant="outline"
+              onClick={() => dataset && onAddQuestion(dataset)}
+              icon={<Plus className="size-3.5" />}
+            >
+              Add question
+            </Button>
+          ) : null}
           <Button
             onClick={() => dataset && onRun(dataset)}
             icon={<Play className="size-3.5" />}
           >
-            Run evaluation
+            {runLabel}
           </Button>
         </>
       }
@@ -117,6 +131,22 @@ export function DatasetDetailDialog({
                         <p className="mt-0.5 line-clamp-2 text-[12px] text-muted">
                           Expected: {item.expectedOutput}
                         </p>
+                      ) : null}
+                      {item.expectedToolCalls && item.expectedToolCalls.length > 0 ? (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          <span className="text-[11px] text-subtle">Tools:</span>
+                          {item.expectedToolCalls.map((call, index) => (
+                            <span
+                              key={`${call.name}-${index}`}
+                              className="rounded border border-border bg-canvas px-1.5 py-0.5 font-mono text-[10.5px] text-muted"
+                              title={[call.args ? JSON.stringify(call.args) : '', call.result ?? '']
+                                .filter(Boolean)
+                                .join(' → ')}
+                            >
+                              {call.name}
+                            </span>
+                          ))}
+                        </div>
                       ) : null}
                       <div className="mt-1 flex items-center gap-2">
                         {item.sourceTraceId ? (

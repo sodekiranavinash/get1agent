@@ -235,6 +235,100 @@ class KnowledgeCallerTests(unittest.TestCase):
             self.assertTrue(calls[-1]["graph"])
 
 
+class WebSearchArgsTests(unittest.TestCase):
+    """The connector's request-level filters (domains + published-date range)."""
+
+    def test_query_is_trimmed_and_capped(self) -> None:
+        args = tools._web_search_args({"query": "  " + "x" * 300 + "  "})
+        self.assertEqual(args["query"], "x" * 200)
+
+    def test_max_results_is_clamped(self) -> None:
+        self.assertEqual(tools._web_search_args({"query": "q", "maxResults": 99})["maxResults"], 25)
+        self.assertEqual(tools._web_search_args({"query": "q", "maxResults": 0})["maxResults"], 1)
+        # The legacy alias still works.
+        self.assertEqual(tools._web_search_args({"query": "q", "numResults": 3})["maxResults"], 3)
+
+    def test_excluded_domains_map_to_the_domain_filter(self) -> None:
+        args = tools._web_search_args(
+            {"query": "q", "excludeDomains": ["example.com", " ", "spam.net"]}
+        )
+        self.assertEqual(
+            args["filters"], {"domainFilter": {"exclude": ["example.com", "spam.net"]}}
+        )
+
+    def test_published_bounds_map_to_the_date_filter(self) -> None:
+        args = tools._web_search_args(
+            {
+                "query": "q",
+                "publishedAfter": "2026-11-01",
+                "publishedBefore": "2026-11-30T23:59:59Z",
+            }
+        )
+        self.assertEqual(
+            args["filters"],
+            {
+                "publishedDateFilter": {
+                    "from": "2026-11-01",
+                    "to": "2026-11-30T23:59:59Z",
+                }
+            },
+        )
+
+    def test_one_sided_bounds_are_allowed(self) -> None:
+        args = tools._web_search_args({"query": "q", "publishedAfter": "2026-01-01"})
+        self.assertEqual(
+            args["filters"], {"publishedDateFilter": {"from": "2026-01-01"}}
+        )
+
+    def test_domain_and_date_filters_compose(self) -> None:
+        args = tools._web_search_args(
+            {
+                "query": "q",
+                "excludeDomains": ["spam.net"],
+                "publishedAfter": "2026-01-01T00:00:00Z",
+            }
+        )
+        self.assertEqual(
+            args["filters"],
+            {
+                "domainFilter": {"exclude": ["spam.net"]},
+                "publishedDateFilter": {"from": "2026-01-01T00:00:00Z"},
+            },
+        )
+
+    def test_no_filters_key_without_filters(self) -> None:
+        self.assertNotIn("filters", tools._web_search_args({"query": "q"}))
+
+    def test_timestamps_are_normalized_to_utc(self) -> None:
+        args = tools._web_search_args(
+            {"query": "q", "publishedAfter": "2026-11-01T05:30:00+05:30"}
+        )
+        self.assertEqual(
+            args["filters"]["publishedDateFilter"]["from"], "2026-11-01T00:00:00Z"
+        )
+        # A timestamp without an offset is read as UTC, not rejected.
+        args = tools._web_search_args(
+            {"query": "q", "publishedBefore": "2026-11-30T23:59:59"}
+        )
+        self.assertEqual(
+            args["filters"]["publishedDateFilter"]["to"], "2026-11-30T23:59:59Z"
+        )
+
+    def test_malformed_date_is_rejected(self) -> None:
+        with self.assertRaises(tools.WebSearchArgsError):
+            tools._web_search_args({"query": "q", "publishedAfter": "last tuesday"})
+
+    def test_reversed_range_is_rejected(self) -> None:
+        with self.assertRaises(tools.WebSearchArgsError):
+            tools._web_search_args(
+                {
+                    "query": "q",
+                    "publishedAfter": "2026-12-01",
+                    "publishedBefore": "2026-11-01",
+                }
+            )
+
+
 @unittest.skipUnless(HAVE_STRANDS, "strands not installed")
 class MakeToolTests(unittest.TestCase):
     def test_input_schema_is_passed_through(self) -> None:

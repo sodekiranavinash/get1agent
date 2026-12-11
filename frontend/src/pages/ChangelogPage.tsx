@@ -24,7 +24,7 @@ const RELEASES: Release[] = [
     title: 'MCP Builder, evaluations and traces',
     bullets: [
       { kind: 'feature', text: 'MCP Builder: generate, diff and test custom Python tools.' },
-      { kind: 'feature', text: 'Evaluations lab with Ragas-aligned judges and per-case artifacts.' },
+      { kind: 'feature', text: 'Evaluations lab with RAGAS scoring, code-scored agent tests and A/B reports.' },
       { kind: 'feature', text: 'Traces, metrics and run feedback backed by CloudWatch/X-Ray.' },
       { kind: 'improvement', text: 'Vault keeps provider keys operator-blind with live model lists.' },
     ],

@@ -1,6 +1,6 @@
 ---
 id: evaluations
-title: Evaluations
+title: Evaluations & testing
 route: "/evaluations"
 group: Labs
 audience: user
@@ -8,29 +8,37 @@ source: docs
 tags: [docs, labs]
 ---
 
-## Evaluations
+## Evaluations & testing
 
-Run RAG offline evaluations against a golden dataset and compare runs metric by metric.
+Score a knowledge base with RAGAS, test an agent in code, A/B two models and compare runs.
 
-Evaluations measure quality against a golden dataset. A dataset is a list of cases; each case has a question, an optional expected answer and optional expected sources. A run evaluates cases and scores retrieval and generation separately.
+The evaluation lab runs on a golden dataset: a list of cases, each with a question, an optional expected answer, optional expected sources and optional expected tool calls. One dataset can be scored every way, because the lab is four surfaces over the same cases.
 
-A run can use one of two tasks. The RAG task calls the real knowledge search and a controlled generator, then scores the retrieved contexts and the answer. The agent task re-runs a saved agent end to end and scores the answer and its tool trajectory.
+## Evaluations & testing
 
-## Evaluations
+- Evaluations — RAGAS scoring of a knowledge base: retriever metrics (context recall, context precision, context F1) and generator metrics (faithfulness, answer relevance), plus answer correctness when a case has an expected answer.
+- Agent tests — run a saved agent on the dataset and score it entirely in code: tool recall, precision and F1 over the calls it made (arguments and expected results checked), RAGAS’ deterministic tool call accuracy and tool call F1, and answer correctness as token overlap with the expected answer. No model judges another model.
+- A/B testing — retrieve once, answer with two models and score both on the same context. One run holds both scorecards, and the report names a winner per metric and per question.
+- Compare runs — diff two completed runs metric by metric, whatever produced them.
 
-1. Open the Datasets tab and click New dataset. Add cases by hand or from a trace; a case can carry expected sources and an expected answer.
-2. Open a dataset to see its cases and the runs that used it. Use Add cases to append more.
-3. Click New evaluation (or Run on a dataset) and choose the dataset, the task (RAG or agent) and the knowledge bases or agents to use.
-4. Start the run. It runs in the background; the page polls until it completes. A run stops before its time budget and marks any remaining cases skipped.
-5. Open the finished run to see aggregate metrics and per-case detail, including the retrieved contexts, the generated answer and the judge’s reasoning.
-6. Use the Compare tab to line up two runs and compare their metrics.
+## Evaluations & testing
 
-## Evaluations
+1. On Evaluations, open Datasets and click New dataset. Append cases with Add cases, or with Add a question on Agent tests to fill in the question and its expected tool calls.
+2. Open a dataset to see its cases and the runs that used it; a case shows its expected answer, its expected tool calls and a link back to its source trace.
+3. On Evaluations, click New evaluation and pick the dataset, the mode (RAGAS with answers, or retrieval only) and the knowledge bases. Agent tests take an agent instead, and A/B testing takes two models.
+4. Start the run. It works in the background and the page polls until it completes; a run stops before its time budget and marks remaining cases skipped.
+5. Open the finished run to see aggregate metrics and per-case detail: the retrieved contexts, the answer each model gave, the tool calls that ran and any metric that could not be scored.
 
-- Retrieval metrics (when expected sources exist): context recall, context precision, hit rate and MRR.
-- Generation metrics: faithfulness, context relevance, answer relevance and answer correctness (when an expected answer exists).
-- Agent-task runs additionally report tool precision, tool recall, tool F1 and the number of tool calls when expected tools are declared.
-- Ground truth is optional per case — a metric lights up only when its inputs are present.
-- Limits: 50 datasets, 200 cases per dataset and 20 cases per run.
+## Evaluations & testing
 
-**Explainable scores** — The per-case artifact keeps the unsupported claims and passage labels behind each score, so you can see why faithfulness or context relevance scored the way it did.
+6. For an A/B run, open the report to see both models side by side, then copy it as Markdown.
+
+## Evaluations & testing
+
+- RAGAS needs an expected answer for the retriever metrics, so a case without one simply skips them and says so.
+- An agent test needs declared tool calls for tool metrics and an expected answer for answer correctness — a case with neither still runs, it just has less to score.
+- Argument checks are forgiving: expected arguments must be present on the actual call, an expected result must appear in the actual result, and order is never scored.
+- A metric that fails is named on the case rather than shown as a zero; the rest of the run continues.
+- Limits: 50 datasets, 200 cases per dataset and 50 cases per run.
+
+**Repeatable by design** — Agent tests and the deterministic parts of RAGAS run in code, so the same input scores the same every time. Generation metrics are the only place a model is involved, and each one is reported individually.

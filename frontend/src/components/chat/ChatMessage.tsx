@@ -1,4 +1,4 @@
-import { Bot, ExternalLink, Network } from 'lucide-react'
+import { Bot, Cpu, ExternalLink, Network } from 'lucide-react'
 import { agentModelLabel } from '../../lib/agents'
 import type { ChatTurn } from '../../lib/chat'
 import { traceViewHref } from '../../lib/trace'
@@ -58,8 +58,11 @@ export function ChatMessage({
         <div className="min-w-0 flex-1 space-y-3">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-subtle">
             <span className="text-[12px] font-semibold text-foreground">{turn.agentName}</span>
-            <span className="rounded-full bg-raised px-2 py-0.5 text-[10.5px] font-medium text-muted">
-              {isWorkflow ? 'Workflow' : agentModelLabel(turn.model)}
+            <span
+              title={turn.auto ? `Auto · ${agentModelLabel(turn.model)}` : undefined}
+              className="rounded-full bg-raised px-2 py-0.5 text-[10.5px] font-medium text-muted"
+            >
+              {isWorkflow ? 'Workflow' : turn.auto ? 'Auto' : agentModelLabel(turn.model)}
             </span>
             <span className="tabular-nums">{formatTime(turn.at)}</span>
           </div>
@@ -71,6 +74,7 @@ export function ChatMessage({
               plan={turn.plan}
               planning={turn.planning}
               skills={turn.skills}
+              memory={turn.memory}
               attachments={turn.attachments}
               status={turn.status}
               startedAt={turn.startedAt}
@@ -108,7 +112,7 @@ export function ChatMessage({
           ) : null}
 
           {settled ? (
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <RunFeedback
                 runId={turn.runId ?? turn.id}
                 feedback={turn.feedback}
@@ -125,6 +129,21 @@ export function ChatMessage({
                   View trace
                   <ExternalLink className="size-3" strokeWidth={1.9} />
                 </a>
+              ) : null}
+              {/* The model the answer actually came from — an Auto run names the
+                  one the runtime picked, so the badge never hides the choice. */}
+              {turn.model ? (
+                <span
+                  title={
+                    turn.auto
+                      ? `Auto · the runtime picked ${agentModelLabel(turn.model)} for this run`
+                      : `Model · ${agentModelLabel(turn.model)}`
+                  }
+                  className="inline-flex items-center gap-1 text-[11px] text-subtle"
+                >
+                  <Cpu className="size-3" strokeWidth={1.9} />
+                  {turn.auto ? 'Auto' : 'Model'} · {agentModelLabel(turn.model)}
+                </span>
               ) : null}
             </div>
           ) : null}

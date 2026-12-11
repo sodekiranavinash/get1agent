@@ -123,6 +123,44 @@ def _frames(line: str) -> dict[str, Any] | None:
     return frame if isinstance(frame, dict) else None
 
 
+def _tool_calls(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Reassemble the run's tool calls from the streamed frames.
+
+    The runtime emits ``tool.start`` (name + toolUseId), then ``tool.input``
+    snapshots as the arguments stream, then ``tool.result``. Joining them on
+    ``toolUseId`` is what lets an agent test check **arguments and results**,
+    not just which tools were touched.
+    """
+    calls: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for frame in frames:
+        kind = frame.get("type")
+        if kind not in ("tool.start", "tool.input", "tool.result"):
+            continue
+        tool_use_id = str(frame.get("toolUseId") or "")
+        if not tool_use_id:
+            continue
+        call = calls.get(tool_use_id)
+        if call is None:
+            call = {"name": "", "args": {}, "result": None, "status": ""}
+            calls[tool_use_id] = call
+            order.append(tool_use_id)
+        name = frame.get("name") or frame.get("tool") or frame.get("toolName")
+        if name and not call["name"]:
+            call["name"] = str(name)
+        if isinstance(frame.get("input"), dict):
+            call["args"] = frame["input"]
+        if kind == "tool.result":
+            call["status"] = str(frame.get("status") or "")
+            data = frame.get("data")
+            call["result"] = data if data not in (None, "") else None
+    return [
+        call
+        for call in (calls[tool_use_id] for tool_use_id in order)
+        if call.get("name")
+    ]
+
+
 def run_agent(
     *,
     user_id: str,
@@ -130,7 +168,7 @@ def run_agent(
     question: str,
     timeout_seconds: int | None = None,
 ) -> dict[str, Any]:
-    """Run one agent turn and return ``{answer, tools, sources}``."""
+    """Run one agent turn and return ``{answer, tools, calls, sources}``."""
     if not agent_name:
         raise AgentRunError("No agent selected")
     bearer = _service_token()
@@ -151,7 +189,7 @@ def run_agent(
     )
 
     answer_parts: list[str] = []
-    tools: list[str] = []
+    frames: list[dict[str, Any]] = []
     sources: list[dict[str, Any]] = []
     error = ""
     try:
@@ -163,20 +201,12 @@ def run_agent(
                 frame = _frames(line)
                 if not frame:
                     continue
+                frames.append(frame)
                 kind = frame.get("type")
                 if kind == "text":
                     answer_parts.append(str(frame.get("text") or ""))
-                elif kind in ("tool.start", "tool.result"):
-                    name = (
-                        frame.get("name")
-                        or frame.get("tool")
-                        or frame.get("toolName")
-                        or frame.get("tool_name")
-                    )
-                    if name:
-                        tools.append(str(name))
-                    if kind == "tool.result" and isinstance(frame.get("sources"), list):
-                        sources.extend(frame["sources"])
+                elif kind == "tool.result" and isinstance(frame.get("sources"), list):
+                    sources.extend(frame["sources"])
                 elif kind == "run.error":
                     error = str(frame.get("error") or "agent run failed")
     except urllib.error.HTTPError as exc:
@@ -188,4 +218,10 @@ def run_agent(
     answer = "".join(answer_parts).strip()
     if error and not answer:
         raise AgentRunError(error)
-    return {"answer": answer, "tools": tools, "sources": sources}
+    calls = _tool_calls(frames)
+    return {
+        "answer": answer,
+        "tools": [str(call["name"]) for call in calls],
+        "calls": calls,
+        "sources": sources,
+    }

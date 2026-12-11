@@ -108,13 +108,69 @@ export type AviReingest = {
   kbId: string
 }
 
+/** One AI Assistant evaluation run (RAGAS-scored, platform-scoped). */
 export type AviEvalRun = {
   runId: string
-  dataset?: string
-  score?: number
-  status?: string
+  status?: 'queued' | 'running' | 'completed' | 'failed' | string
+  caseCount?: number
+  completedCount?: number
+  failedCount?: number
+  skippedCount?: number
+  nextIndex?: number
+  metrics?: Record<string, number>
+  error?: string
+  /** Set when RAGAS produced no score at all (e.g. an uninvocable judge model). */
+  warning?: string
+  startedBy?: string
+  startedAt?: string
+  completedAt?: string
   createdAt?: string
+  updatedAt?: string
 }
+
+/** One case result: small metrics + the deterministic checks, no answer. */
+export type AviEvalCase = {
+  caseId: string
+  question?: string
+  kind?: string
+  status?: 'ok' | 'error' | string
+  metrics?: Record<string, number>
+  checks?: {
+    routeHit?: boolean
+    factCoverage?: number | null
+    refused?: boolean
+    passed?: boolean | null
+    routes?: string[]
+  }
+  note?: string
+  latencyMs?: number
+  error?: string
+  /** RAGAS metrics that could not be scored, with a short reason. */
+  metricErrors?: Record<string, string>
+}
+
+/** A case's full artifact: the answer, the passages and per-metric errors. */
+export type AviEvalArtifact = {
+  caseId: string
+  kind?: string
+  question?: string
+  expectedRoute?: string
+  expectedContains?: string[]
+  expectRefusal?: boolean
+  answer?: string
+  contexts?: { title?: string; route?: string; content?: string }[]
+  sources?: { title?: string; route?: string; url?: string; snippet?: string }[]
+  metrics?: Record<string, number>
+  errors?: Record<string, string>
+  checks?: AviEvalCase['checks']
+  intent?: { kind?: string; intent?: string; confidence?: number }
+  tools?: string[]
+  usage?: Record<string, number>
+  latencyMs?: number
+  error?: string
+}
+
+export type AviEvalDetail = { run: AviEvalRun; cases: AviEvalCase[] }
 
 export async function fetchAviConfig(api: ApiClient): Promise<AviConfig> {
   return api.get<AviConfig>('/v1/admin/ai-assistant')
@@ -157,12 +213,48 @@ export async function fetchAviConversations(
   )
 }
 
-export async function fetchAviEvalRuns(
+/**
+ * The platform's AI Assistant evaluation history. Runs are platform work (the
+ * reserved `platform` scope), not one user's, so no `userId` is involved.
+ */
+export async function fetchAviEvalRuns(api: ApiClient): Promise<{
+  items: AviEvalRun[]
+  owner?: string
+}> {
+  return api.get<{ items: AviEvalRun[]; owner?: string }>(
+    '/v1/admin/ai-assistant/evaluations',
+  )
+}
+
+export async function startAviEval(api: ApiClient): Promise<{ run: AviEvalRun }> {
+  return api.post<{ run: AviEvalRun }>('/v1/admin/ai-assistant/evaluations', {})
+}
+
+export async function fetchAviEvalDetail(
   api: ApiClient,
-  userId: string,
-): Promise<{ items: AviEvalRun[]; note?: string }> {
-  return api.get<{ items: AviEvalRun[]; note?: string }>(
-    `/v1/admin/ai-assistant/evaluations?userId=${encodeURIComponent(userId)}`,
+  runId: string,
+): Promise<AviEvalDetail> {
+  return api.get<AviEvalDetail>(
+    `/v1/admin/ai-assistant/evaluations/${encodeURIComponent(runId)}`,
+  )
+}
+
+export async function fetchAviEvalArtifact(
+  api: ApiClient,
+  runId: string,
+  caseId: string,
+): Promise<{ artifact: AviEvalArtifact }> {
+  return api.get<{ artifact: AviEvalArtifact }>(
+    `/v1/admin/ai-assistant/evaluations/${encodeURIComponent(runId)}/cases/${encodeURIComponent(caseId)}`,
+  )
+}
+
+export async function deleteAviEval(
+  api: ApiClient,
+  runId: string,
+): Promise<{ deleted: boolean }> {
+  return api.delete<{ deleted: boolean }>(
+    `/v1/admin/ai-assistant/evaluations/${encodeURIComponent(runId)}`,
   )
 }
 

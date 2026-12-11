@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 from core import mcp_client
@@ -255,13 +256,69 @@ _WEB_SEARCH_SCHEMA: dict[str, Any] = {
             "items": {"type": "string"},
             "description": "Domains to exclude from the results.",
         },
+        "publishedAfter": {
+            "type": "string",
+            "description": (
+                "Only return pages published on or after this date, ISO-8601 "
+                "UTC (e.g. '2026-11-01' or '2026-11-01T00:00:00Z'). Use it for "
+                "'latest', 'this week', 'since…' questions — results are ranked "
+                "by relevance, so without a bound an older page can win."
+            ),
+        },
+        "publishedBefore": {
+            "type": "string",
+            "description": (
+                "Only return pages published on or before this date, ISO-8601 "
+                "UTC. A date without a time includes that whole day."
+            ),
+        },
     },
     "required": ["query"],
 }
 
 
+class WebSearchArgsError(ValueError):
+    """The model asked for a date bound the connector would reject."""
+
+
+_DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _published_date(value: Any, field: str) -> tuple[str, datetime] | None:
+    """Validate one ISO-8601 bound; return it connector-ready.
+
+    The connector takes inclusive ISO-8601 **UTC** bounds. A date-only value is
+    kept as a date (a date-only ``to`` covers that whole day; a date-only
+    ``from`` means midnight UTC), while a timestamp is normalized to UTC with a
+    ``Z`` suffix so an offset the model happened to use cannot be rejected.
+    Failing here lets the agent correct itself in the same turn instead of
+    losing the search to a connector ``ValidationException``.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        if _DATE_ONLY.match(text):
+            parsed = datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            return text, parsed
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise WebSearchArgsError(
+            f"{field} must be an ISO-8601 date or timestamp (e.g. 2026-11-01)"
+        ) from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    normalized = parsed.astimezone(timezone.utc)
+    return normalized.strftime("%Y-%m-%dT%H:%M:%SZ"), normalized
+
+
 def _web_search_args(arguments: dict[str, Any]) -> dict[str, Any]:
-    """Map tool arguments onto the AgentCore WebSearch connector input."""
+    """Map tool arguments onto the AgentCore WebSearch connector input.
+
+    The connector takes request-level filters as ``filters.domainFilter`` and
+    ``filters.publishedDateFilter`` (``from``/``to``, both inclusive) — the
+    fields behind ``excludeDomains`` / ``publishedAfter`` / ``publishedBefore``.
+    """
     args: dict[str, Any] = {"query": str(arguments.get("query") or "").strip()[:200]}
     raw = arguments.get("maxResults", arguments.get("numResults"))
     try:
@@ -269,11 +326,28 @@ def _web_search_args(arguments: dict[str, Any]) -> dict[str, Any]:
             args["maxResults"] = max(1, min(int(raw), 25))
     except (TypeError, ValueError):
         pass
+
+    filters: dict[str, Any] = {}
     excludes = arguments.get("excludeDomains")
     if isinstance(excludes, list):
         clean = [str(domain).strip() for domain in excludes if str(domain).strip()]
         if clean:
-            args["filters"] = {"domainFilter": {"exclude": clean}}
+            filters["domainFilter"] = {"exclude": clean}
+
+    start = _published_date(arguments.get("publishedAfter"), "publishedAfter")
+    end = _published_date(arguments.get("publishedBefore"), "publishedBefore")
+    if start and end and start[1] > end[1]:
+        raise WebSearchArgsError("publishedAfter must not be later than publishedBefore")
+    published: dict[str, str] = {}
+    if start:
+        published["from"] = start[0]
+    if end:
+        published["to"] = end[0]
+    if published:
+        filters["publishedDateFilter"] = published
+
+    if filters:
+        args["filters"] = filters
     return args
 
 
@@ -288,7 +362,12 @@ def _web_search_tool(
     """The gateway's built-in Web Search connector, as one Strands tool."""
 
     def call(arguments: dict[str, Any]) -> str:
-        args = _web_search_args(arguments)
+        try:
+            args = _web_search_args(arguments)
+        except WebSearchArgsError as exc:
+            return json.dumps(
+                {"error": {"code": "invalid_request", "message": str(exc)}}
+            )
         if not args.get("query"):
             return json.dumps({"error": {"code": "invalid_request", "message": "query is required"}})
         if guard is not None:
@@ -304,8 +383,11 @@ def _web_search_tool(
         "web-search",
         (
             "Search the public web for current information via Amazon Bedrock "
-            "AgentCore Web Search. Returns ranked sources with titles, URLs and "
-            "snippets. Describe what you want in natural language."
+            "AgentCore Web Search. Returns ranked sources with titles, URLs, "
+            "publication dates and snippets. Describe what you want in natural "
+            "language. For anything time-sensitive ('latest', 'this week', "
+            "'since 2025') pass publishedAfter (and publishedBefore) — results "
+            "are ranked by relevance, not recency."
         ),
         call,
         _WEB_SEARCH_SCHEMA,

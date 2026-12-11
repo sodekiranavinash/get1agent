@@ -154,6 +154,7 @@ def _make_tools(state: "_RunState") -> list[Any]:
         state.diagnostics.append(diagnostic)
         state.retrieval_calls += 1
         state.passages.extend(passages)
+        _capture(state)
         if not passages:
             return "No documentation matched that query."
         return json.dumps(
@@ -179,6 +180,7 @@ def _make_tools(state: "_RunState") -> list[Any]:
         if not found:
             return "No page matched that feature name."
         state.linked_routes.append(found.path)
+        _capture(state)
         return json.dumps(
             {"name": found.label, "route": found.path, "note": found.note},
             ensure_ascii=False,
@@ -222,6 +224,33 @@ class _RunState:
     #: The last non-empty assistant message, used when nothing streamed.
     final_text: str = ""
     cap_hit: bool = False
+    #: Optional out-parameter for evaluation: the passages actually used, with
+    #: their full text (the emitted `sources` frame carries only a snippet).
+    capture: dict[str, Any] | None = None
+
+
+def _capture(state: _RunState) -> None:
+    """Refresh the eval capture with every passage seen so far (deduped)."""
+    if state.capture is None:
+        return
+    seen: set[tuple[str, str]] = set()
+    contexts: list[dict[str, Any]] = []
+    for passage in state.passages:
+        key = (passage.doc_id or passage.title, passage.matched or passage.content[:80])
+        if key in seen:
+            continue
+        seen.add(key)
+        contexts.append(
+            {
+                "title": passage.title,
+                "route": passage.route,
+                "content": passage.content,
+                "matched": passage.matched,
+                "score": round(passage.score, 6),
+            }
+        )
+    state.capture["contexts"] = contexts
+    state.capture["linkedRoutes"] = list(state.linked_routes)
 
 
 def _model(model_id: str) -> Any:
@@ -362,12 +391,17 @@ async def run_turn(
     *,
     verdict: Verdict | None = None,
     classifier: Any = None,
+    capture: dict[str, Any] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Run one AI Assistant turn, yielding normalized SSE frames.
 
     The sequence is: ``run.started`` → ``ai-assistant.intent`` → (plan) → text/tool frames →
     ``run.completed``. A failure anywhere becomes ``run.error`` with the partial
     answer preserved, so the widget can show what it has.
+
+    ``capture`` is the evaluation out-parameter: when given, it is filled with
+    the full retrieved passages and linked routes (the wire frames carry only a
+    snippet), which is what RAGAS scores against. It is never used by a user turn.
     """
     started = time.perf_counter()
     model_id = request.model or settings.model()
@@ -379,7 +413,8 @@ async def run_turn(
         is_guest=request.is_guest,
         allow_admin=request.allow_admin,
     )
-    state = _RunState(request=request)
+    state = _RunState(request=request, capture=capture)
+    _capture(state)
 
     yield writer.run_started()
 
@@ -464,6 +499,7 @@ async def run_turn(
         )
         state.passages = passages
         state.diagnostics.append(diagnostic)
+        _capture(state)
         metrics.retrieval(diagnostic, surface=request.effective_surface)
         # Register the up-front passages as sources BEFORE the model answers, so the
         # inline `[n]` citations it writes resolve to a real card. Waiting for a
@@ -550,6 +586,10 @@ async def run_turn(
     except Exception as exc:  # noqa: BLE001 - surface a usable error frame
         # Log the real reason. Without this a failed turn is indistinguishable from
         # a model that refused to answer, which makes local debugging guesswork.
+        if capture is not None:
+            # Evaluations get the real reason in their case result; a user-facing
+            # turn still only sees the friendly frame below.
+            capture["error"] = f"{type(exc).__name__}: {exc}"[:500]
         print(
             json.dumps(
                 {

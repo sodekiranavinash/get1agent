@@ -3,7 +3,7 @@ import { useInView } from '../../hooks/useInView'
 
 const METRICS = [
   { label: 'Faithfulness', value: 94 },
-  { label: 'Context relevance', value: 88 },
+  { label: 'Answer relevance', value: 88 },
   { label: 'Answer correctness', value: 91 },
   { label: 'Context recall', value: 86 },
 ]
@@ -15,7 +15,7 @@ const MODELS = [
   { name: 'GLM 4.7 Flash', score: 83, latency: '1.2s' },
 ]
 
-/** Ragas-aligned judge scores for a RAG run — bars grow in on scroll. */
+/** RAGAS metric scores for a RAG run — bars grow in on scroll. */
 export function EvalPreview() {
   const { ref, inView } = useInView<HTMLDivElement>({ threshold: 0.25 })
 

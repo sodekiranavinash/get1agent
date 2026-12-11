@@ -43,6 +43,7 @@ from data.keys import (
     ai_assistant_chat_by_user_sk,
     ai_assistant_chat_sk,
     ai_assistant_eval_run_sk,
+    ai_assistant_eval_case_sk,
     ai_assistant_feedback_sk,
     avi_trace_by_user_sk,
     ai_assistant_trace_sk,
@@ -632,3 +633,97 @@ def list_eval_runs(
         kwargs["ExclusiveStartKey"] = start_key
     response = table().query(**kwargs)
     return response.get("Items") or [], response.get("LastEvaluatedKey")
+
+
+def update_eval_run(
+    user_id: str, run_id: str, **fields: Any
+) -> dict[str, Any] | None:
+    """Patch a run (status, counters, aggregate metrics, error).
+
+    ``createdAt`` and the GSI2 keys are never touched — they are the run's
+    identity in the admin history, and rewriting them on every progress write
+    would reorder the list mid-run.
+    """
+    payload = _dynamo_safe(json.loads(json.dumps(fields or {}, default=str)))
+    payload.pop("createdAt", None)
+    payload["updatedAt"] = now_iso()
+    names: dict[str, str] = {}
+    values: dict[str, Any] = {}
+    sets: list[str] = []
+    for index, (key, value) in enumerate(payload.items()):
+        names[f"#f{index}"] = key
+        values[f":v{index}"] = value
+        sets.append(f"#f{index} = :v{index}")
+    response = table().update_item(
+        Key={"pk": user_pk(user_id), "sk": ai_assistant_eval_run_sk(run_id)},
+        UpdateExpression="SET " + ", ".join(sets),
+        ExpressionAttributeNames=names,
+        ExpressionAttributeValues=values,
+        ConditionExpression="attribute_exists(pk)",
+        ReturnValues="ALL_NEW",
+    )
+    return response.get("Attributes")
+
+
+def put_eval_case(
+    user_id: str, run_id: str, case_id: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """One case result (small: metrics, checks, latency, error) — never the answer."""
+    item: dict[str, Any] = {
+        "pk": user_pk(user_id),
+        "sk": ai_assistant_eval_case_sk(run_id, case_id),
+        "entity": "ai-assistant-eval-case",
+        "runId": run_id,
+        "caseId": case_id,
+        "userId": user_id,
+        "createdAt": now_iso(),
+    }
+    item.update(_dynamo_safe(json.loads(json.dumps(payload or {}, default=str))))
+    table().put_item(Item=item)
+    return item
+
+
+def list_eval_cases(
+    user_id: str, run_id: str, limit: int = 200
+) -> list[dict[str, Any]]:
+    """Every case result of one run, in case-id order (one Query, no Scan)."""
+    prefix = ai_assistant_eval_case_sk(run_id, "")
+    items: list[dict[str, Any]] = []
+    kwargs: dict[str, Any] = {
+        "KeyConditionExpression": "pk = :pk AND begins_with(sk, :prefix)",
+        "ExpressionAttributeValues": {":pk": user_pk(user_id), ":prefix": prefix},
+        "Limit": max(1, min(limit, MAX_LIST)),
+    }
+    while True:
+        response = table().query(**kwargs)
+        items.extend(response.get("Items") or [])
+        start_key = response.get("LastEvaluatedKey")
+        if not start_key or len(items) >= limit:
+            break
+        kwargs["ExclusiveStartKey"] = start_key
+    return items[:limit]
+
+
+def delete_eval_run(user_id: str, run_id: str) -> None:
+    """Delete a run and its case results (the caller clears the S3 artifacts)."""
+    prefix = ai_assistant_eval_case_sk(run_id, "")
+    start_key: dict[str, Any] | None = None
+    while True:
+        kwargs: dict[str, Any] = {
+            "KeyConditionExpression": "pk = :pk AND begins_with(sk, :prefix)",
+            "ExpressionAttributeValues": {":pk": user_pk(user_id), ":prefix": prefix},
+        }
+        if start_key:
+            kwargs["ExclusiveStartKey"] = start_key
+        response = table().query(**kwargs)
+        items = response.get("Items") or []
+        if items:
+            with table().batch_writer() as batch:
+                for item in items:
+                    batch.delete_item(Key={"pk": item["pk"], "sk": item["sk"]})
+        start_key = response.get("LastEvaluatedKey")
+        if not start_key:
+            break
+    table().delete_item(
+        Key={"pk": user_pk(user_id), "sk": ai_assistant_eval_run_sk(run_id)}
+    )

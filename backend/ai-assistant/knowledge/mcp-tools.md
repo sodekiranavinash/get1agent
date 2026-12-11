@@ -12,7 +12,7 @@ tags: [docs, resources]
 
 Built-in tools plus remote MCP server connections over OAuth or an API key.
 
-The MCP Tools page lists the built-in tools that need no setup, then your connected remote servers. Built-ins are Web Search (real-time web results with citations), Code Interpreter (Python in a sandbox, no internet), HTTP Fetch (call a public URL and return the response inline), and Storage (list, read, write and delete the user’s files).
+The MCP Tools page lists the built-in tools that need no setup, then your connected remote servers. Built-ins are Web Search (real-time web results with citations, optionally limited to a published-date range and with domains excluded), Code Interpreter (Python in a sandbox, no internet), HTTP Fetch (call a public URL and return the response inline), and Storage (list, read, write and delete the user’s files).
 
 Remote (Streamable HTTP) MCP servers are connected from the catalog, which has three tabs: All, One Agent Marketplace and MCP Registry. Auth filters let you show only OAuth or no-sign-in servers.
 

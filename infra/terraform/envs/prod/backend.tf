@@ -322,7 +322,8 @@ resource "aws_bedrockagentcore_gateway_target" "web_search" {
       connector {
         source {
           connector_id = "web-search"
-          # 1.2.0 adds agent-side domain/date filters (used by excludeDomains).
+          # 1.2.0 adds request-level domain + published-date filters, which the
+          # agent tool uses (excludeDomains / publishedAfter / publishedBefore).
           version = "1.2.0"
         }
         configuration {
@@ -937,6 +938,10 @@ module "user_api" {
       module.custom_tools[0].function_arn,
       module.knowledge_mcp[0].function_arn,
     ],
+    # AI Assistant evaluation: the eval worker invokes the assistant's own
+    # function once per case (a direct invoke, never API Gateway) and scores
+    # the answer with RAGAS here.
+    var.enable_ai_assistant ? [module.ai_assistant[0].function_arn] : [],
     var.enable_backend_lambdas && var.enable_agent_runtime && var.agent_worker_image_uri != "" ? [
       module.agent_runtime[0].control_plane_function_arn,
     ] : [],
@@ -988,9 +993,13 @@ module "user_api" {
     # Evaluation lab: retrieve through knowledge-mcp (direct invoke) and
     # answer/judge through Amazon Bedrock (Converse).
     KNOWLEDGE_MCP_FUNCTION = module.knowledge_mcp[0].function_name
-    EVAL_ANSWER_MODEL      = "amazon.nova-2-lite-v1:0"
-    EVAL_JUDGE_MODEL       = "amazon.nova-2-lite-v1:0"
+    EVAL_ANSWER_MODEL      = "global.amazon.nova-2-lite-v1:0"
+    EVAL_JUDGE_MODEL       = "global.amazon.nova-2-lite-v1:0"
     EVAL_MAX_CASES_PER_RUN = "20"
+    # AI Assistant evaluation: the assistant is a separate service, so each case
+    # is one direct invoke of its function and RAGAS scores the answer here.
+    AI_ASSISTANT_FUNCTION = var.enable_ai_assistant ? module.ai_assistant[0].function_name : ""
+    AI_ASSISTANT_SCOPE    = "platform"
     # Signed, expiring links to CloudWatch/X-Ray traces (AWS-native lab).
     TRACE_LINK_SECRET = var.trace_link_secret
     # Evaluation lab: run agents server-side via Auth0 client-credentials
@@ -1170,6 +1179,9 @@ module "admin_console" {
     module.code_interpreter[0].function_arn,
     module.http_fetch[0].function_arn,
     module.storage[0].function_arn,
+    # AI Assistant evaluation: the console creates the run and fires the eval
+    # worker (user-api, which bundles RAGAS) as a background invocation.
+    module.user_api[0].function_arn,
   ]
 
   # The admin console lists and calls the MCP servers over the direct-invoke
@@ -1189,6 +1201,9 @@ module "admin_console" {
     INGESTION_STATE_MACHINE_ARN = module.ingestion[0].state_machine_arn
     AI_ASSISTANT_SCOPE          = "platform"
     AI_ASSISTANT_KB_ID          = "kb_platform_docs_0001"
+    # AI Assistant evaluation: the console starts the background batch by
+    # invoking user-api (no user token — the IAM grant above is the boundary).
+    USER_API_FUNCTION = module.user_api[0].function_name
     MCP_FUNCTIONS = join(",", [
       module.knowledge_mcp[0].function_name,
       module.code_interpreter[0].function_name,
@@ -1231,6 +1246,8 @@ module "admin_console" {
     # Re-ingest reads the state machine ARN from `module.ingestion` on every request,
     # so the console must come up after it.
     module.ingestion,
+    # AI Assistant evaluation starts the worker on this function.
+    module.user_api,
   ]
 }
 

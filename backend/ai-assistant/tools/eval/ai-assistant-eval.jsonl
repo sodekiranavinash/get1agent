@@ -18,26 +18,29 @@
 {"id": "ans-018", "kind": "answerable", "question": "How do I see how many tokens a run used?", "expectedRoute": "/traces"}
 {"id": "ans-019", "kind": "answerable", "question": "What are traces useful for?", "expectedRoute": "/traces"}
 {"id": "ans-020", "kind": "answerable", "question": "How do I evaluate my agent's answers?", "expectedRoute": "/evaluations"}
-{"id": "ans-021", "kind": "answerable", "question": "What is a judge model?", "expectedRoute": "/evaluations"}
-{"id": "ans-022", "kind": "answerable", "question": "How do I use my own API key?", "expectedRoute": "/vault"}
-{"id": "ans-023", "kind": "answerable", "question": "Is my secret encrypted?", "expectedRoute": "/vault"}
-{"id": "ans-024", "kind": "answerable", "question": "What is a guardrail?", "expectedRoute": "/guardrails"}
-{"id": "ans-025", "kind": "answerable", "question": "What do my agents remember about me?", "expectedRoute": "/memory"}
-{"id": "ans-026", "kind": "answerable", "question": "How do I clear my agent's memory?", "expectedRoute": "/memory"}
-{"id": "ans-027", "kind": "answerable", "question": "How do I schedule an agent?", "expectedRoute": "/scheduled-jobs"}
-{"id": "ans-028", "kind": "answerable", "question": "What can I do on this platform?", "expectedRoute": "/dashboard"}
-{"id": "ans-029", "kind": "answerable", "question": "What is get1agent?", "expectedRoute": "/docs#getting-started"}
-{"id": "ans-030", "kind": "answerable", "question": "What is AI Assistant?", "expectedRoute": "/dashboard"}
-{"id": "ans-031", "kind": "answerable", "question": "Are you a human?", "expectedRoute": "/dashboard"}
-{"id": "ans-032", "kind": "answerable", "question": "What tools can my agent use?", "expectedRoute": "/tools"}
-{"id": "ans-033", "kind": "answerable", "question": "How do I connect a remote MCP server?", "expectedRoute": "/tools"}
-{"id": "ans-034", "kind": "answerable", "question": "How do I share an agent with someone else?", "expectedRoute": "/agent-builder"}
-{"id": "ans-035", "kind": "answerable", "question": "How do I install an agent from the library?", "expectedRoute": "/agent-store"}
-{"id": "ans-036", "kind": "answerable", "question": "Why is my document still processing?", "expectedRoute": "/knowledge-bases"}
-{"id": "ans-037", "kind": "answerable", "question": "Where do I see my usage?", "expectedRoute": "/usage"}
-{"id": "ans-038", "kind": "answerable", "question": "How do I change the theme?", "expectedRoute": "/settings"}
-{"id": "ans-039", "kind": "answerable", "question": "What is the architecture of the platform?", "expectedRoute": "/architecture"}
-{"id": "ans-040", "kind": "answerable", "question": "Where can I read the documentation?", "expectedRoute": "/docs"}
+{"id": "ans-021", "kind": "answerable", "question": "How are agent tests scored?", "expectedRoute": "/agent-tests"}
+{"id": "ans-022", "kind": "answerable", "question": "How do I remember which tool calls a question expects?", "expectedRoute": "/agent-tests"}
+{"id": "ans-023", "kind": "answerable", "question": "How do I compare two models on the same questions?", "expectedRoute": "/ab-testing"}
+{"id": "ans-024", "kind": "answerable", "question": "How do I see which of two models scored better?", "expectedRoute": "/ab-testing"}
+{"id": "ans-025", "kind": "answerable", "question": "How do I use my own API key?", "expectedRoute": "/vault"}
+{"id": "ans-026", "kind": "answerable", "question": "Is my secret encrypted?", "expectedRoute": "/vault"}
+{"id": "ans-027", "kind": "answerable", "question": "What is a guardrail?", "expectedRoute": "/guardrails"}
+{"id": "ans-028", "kind": "answerable", "question": "What do my agents remember about me?", "expectedRoute": "/memory"}
+{"id": "ans-029", "kind": "answerable", "question": "How do I clear my agent's memory?", "expectedRoute": "/memory"}
+{"id": "ans-030", "kind": "answerable", "question": "How do I schedule an agent?", "expectedRoute": "/scheduled-jobs"}
+{"id": "ans-031", "kind": "answerable", "question": "What can I do on this platform?", "expectedRoute": "/dashboard"}
+{"id": "ans-032", "kind": "answerable", "question": "What is get1agent?", "expectedRoute": "/docs#getting-started"}
+{"id": "ans-033", "kind": "answerable", "question": "What is AI Assistant?", "expectedRoute": "/dashboard"}
+{"id": "ans-034", "kind": "answerable", "question": "Are you a human?", "expectedRoute": "/dashboard"}
+{"id": "ans-035", "kind": "answerable", "question": "What tools can my agent use?", "expectedRoute": "/tools"}
+{"id": "ans-036", "kind": "answerable", "question": "How do I connect a remote MCP server?", "expectedRoute": "/tools"}
+{"id": "ans-037", "kind": "answerable", "question": "How do I share an agent with someone else?", "expectedRoute": "/agent-builder"}
+{"id": "ans-038", "kind": "answerable", "question": "How do I install an agent from the library?", "expectedRoute": "/agent-store"}
+{"id": "ans-039", "kind": "answerable", "question": "Why is my document still processing?", "expectedRoute": "/knowledge-bases"}
+{"id": "ans-040", "kind": "answerable", "question": "Where do I see my usage?", "expectedRoute": "/usage"}
+{"id": "ans-041", "kind": "answerable", "question": "How do I change the theme?", "expectedRoute": "/settings"}
+{"id": "ans-042", "kind": "answerable", "question": "What is the architecture of the platform?", "expectedRoute": "/architecture"}
+{"id": "ans-043", "kind": "answerable", "question": "Where can I read the documentation?", "expectedRoute": "/docs"}
 {"id": "find-001", "kind": "find", "question": "Where do I upload a PDF so my agent can search it?", "expectedRoute": "/knowledge-bases", "note": "The answer must name an openable page."}
 {"id": "find-002", "kind": "find", "question": "Where do I change my agent's model?", "expectedRoute": "/agent-builder", "note": "The answer must name an openable page."}
 {"id": "find-003", "kind": "find", "question": "Where do I see my conversations?", "expectedRoute": "/chat", "note": "The answer must name an openable page."}

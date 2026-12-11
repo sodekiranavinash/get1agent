@@ -65,8 +65,16 @@ BY_ROUTE: dict[str, tuple[str, ...]] = {
     ),
     "/evaluations": (
         "How do I find out whether my agent is actually good?",
-        "What is a judge model?",
+        "What do the RAGAS metrics measure?",
         "How do I build an evaluation dataset from real runs?",
+    ),
+    "/agent-tests": (
+        "How are agent tests scored without an LLM judge?",
+        "How do I set the tool calls a question expects?",
+    ),
+    "/ab-testing": (
+        "How do I compare two models on the same questions?",
+        "What does the A/B report show?",
     ),
     "/traces": (
         "How do I find out why a run failed?",

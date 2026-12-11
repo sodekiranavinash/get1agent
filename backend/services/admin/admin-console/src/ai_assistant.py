@@ -10,9 +10,12 @@ Two deliberate design points:
   traces and conversations key off ``USER#<userId>`` with an AI Assistant prefix, so the
   admin view takes a ``userId`` and issues one Query — it never Scans. The
   operator reaches it from the admin users list or from a conversation.
-* **This module is configuration and reporting only.** Starting an evaluation run
-  is delegated to the evaluation worker (the same background-invocation pattern
-  the Playground uses), because a real run outlives API Gateway's 30 s cap.
+* **An evaluation is platform work, not a user's.** Its runs live under the
+  reserved ``AI_ASSISTANT_SCOPE`` partition (``platform``), so every admin sees
+  one history and no user's data is involved. Starting one is delegated to the
+  evaluation worker (user-api, which bundles RAGAS) as a background invocation —
+  a real run outlives API Gateway's 30 s cap — and this module only creates the
+  run, fires the worker and reports what came back.
 
 Routes:
     GET    /v1/admin/ai-assistant                              config + catalogue + defaults
@@ -23,7 +26,11 @@ Routes:
     GET    /v1/admin/ai-assistant/traces/{userId}/{traceId}    one observation tree
     GET    /v1/admin/ai-assistant/conversations?userId=        one user's conversations
     GET    /v1/admin/ai-assistant/conversations/{userId}/{id}  one transcript
-    GET    /v1/admin/ai-assistant/evaluations?userId=          evaluation run history
+    GET    /v1/admin/ai-assistant/evaluations                  platform evaluation history
+    POST   /v1/admin/ai-assistant/evaluations                  start a RAGAS evaluation
+    GET    /v1/admin/ai-assistant/evaluations/{runId}          run + per-case results
+    GET    /v1/admin/ai-assistant/evaluations/{runId}/cases/{caseId}  one case artifact
+    DELETE /v1/admin/ai-assistant/evaluations/{runId}          delete a run and its artifacts
     GET    /v1/admin/ai-assistant/knowledge                    platform corpus status
     POST   /v1/admin/ai-assistant/knowledge/reingest           re-run ingestion for the corpus
                                                                (body: {documentId?} — omit for all)
@@ -32,10 +39,15 @@ Routes:
 from __future__ import annotations
 
 import json
+import os
+import uuid
 from typing import Any
 
+from data.client import now_iso
 from data.repositories import ai_assistant as ai_assistant_repo
 from data.repositories import ai_assistant_settings
+from retrieval import layout
+from core.json_utils import dumps as json_dumps
 
 #: Fields an operator may change. Anything else is rejected rather than stored, so
 #: a typo cannot add junk attributes to the settings item.
@@ -46,7 +58,9 @@ def _json(status_code: int, body: dict[str, Any]) -> dict[str, Any]:
     return {
         "statusCode": status_code,
         "headers": {"content-type": "application/json", "cache-control": "no-store"},
-        "body": json.dumps(body, default=str),
+        # DynamoDB hands back `Decimal`; the shared encoder turns it into a real
+        # number, so a metric does not reach the page as a string.
+        "body": json_dumps(body),
     }
 
 
@@ -118,9 +132,7 @@ def route(
             "conversations", user_id, lambda uid: ai_assistant_repo.list_conversations(uid, limit=50)
         )
     if head == "evaluations":
-        return _scoped(
-            "evaluation runs", user_id, lambda uid: ai_assistant_repo.list_eval_runs(uid, limit=20)
-        )
+        return _evaluations(claims, method, tail, body, query)
     if head == "knowledge":
         return _knowledge(method, tail, body)
     return _json(404, {"error": "Not found"})
@@ -203,6 +215,190 @@ def _conversation(user_id: str, conversation_id: str) -> dict[str, Any]:
         return _json(404, {"error": "Conversation not found"})
     transcript = ai_assistant_repo.get_transcript(user_id, conversation_id)
     return _json(200, {"conversation": item, "turns": transcript.get("turns") or []})
+
+
+# --- evaluations --------------------------------------------------------------
+
+
+def _eval_owner() -> str:
+    """The reserved scope an AI Assistant eval run belongs to."""
+    return str(os.environ.get("AI_ASSISTANT_SCOPE") or "platform").strip() or "platform"
+
+
+def _public(item: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Drop the table's key bookkeeping before it crosses the wire."""
+    if item is None:
+        return None
+    hidden = {"pk", "sk", "gsi1pk", "gsi1sk", "gsi2pk", "gsi2sk", "entity"}
+    return {key: value for key, value in item.items() if key not in hidden}
+
+
+def _evaluations(
+    claims: dict[str, Any],
+    method: str,
+    tail: list[str],
+    body: dict[str, Any],
+    query: dict[str, Any],
+) -> dict[str, Any]:
+    del query  # the run list is platform-scoped, so there is nothing to filter by
+    owner = _eval_owner()
+    if not tail:
+        if method == "GET":
+            runs, cursor = ai_assistant_repo.list_eval_runs(owner, limit=20)
+            return _json(
+                200,
+                {
+                    "items": [_public(run) for run in runs],
+                    "cursor": cursor,
+                    "owner": owner,
+                },
+            )
+        if method == "POST":
+            return _start_evaluation(claims, body, owner)
+        return _json(405, {"error": f"Method not allowed: {method}"})
+
+    run_id = str(tail[0] or "").strip()
+    if not run_id:
+        return _json(400, {"error": "runId is required"})
+    if method == "GET" and len(tail) >= 3 and tail[1] == "cases":
+        return _case_artifact(run_id, tail[2])
+    if method == "GET":
+        run = ai_assistant_repo.get_eval_run(owner, run_id)
+        if not run:
+            return _json(404, {"error": "Evaluation run not found"})
+        cases = ai_assistant_repo.list_eval_cases(owner, run_id, limit=200)
+        return _json(
+            200, {"run": _public(run), "cases": [_public(case) for case in cases]}
+        )
+    if method == "DELETE":
+        return _delete_evaluation(run_id, owner)
+    return _json(405, {"error": f"Method not allowed: {method}"})
+
+
+def _start_evaluation(
+    claims: dict[str, Any], body: dict[str, Any], owner: str
+) -> dict[str, Any]:
+    """Create the run, then hand the work to the evaluation worker.
+
+    The run item exists before the worker is fired so the admin page can show it
+    immediately (status ``queued``) and the page's poll has something to read.
+    Only one run may be in flight: the set is the platform's own corpus, so a
+    second concurrent run measures the same thing twice and doubles the spend.
+    """
+    active, _ = ai_assistant_repo.list_eval_runs(owner, limit=5)
+    for run in active:
+        if str(run.get("status") or "") in {"queued", "running"}:
+            return _json(
+                409,
+                {
+                    "error": "An AI Assistant evaluation is already running.",
+                    "runId": run.get("runId"),
+                },
+            )
+
+    run_id = f"aieval_{uuid.uuid4().hex[:16]}"
+    cases = 0
+    if body.get("caseCount"):
+        try:
+            cases = max(0, int(body["caseCount"]))
+        except (TypeError, ValueError):
+            cases = 0
+    run = ai_assistant_repo.put_eval_run(
+        owner,
+        run_id,
+        {
+            "status": "queued",
+            "caseCount": cases,
+            "completedCount": 0,
+            "failedCount": 0,
+            "skippedCount": 0,
+            "metrics": {},
+            "error": "",
+            "startedBy": _actor(claims),
+            "startedAt": now_iso(),
+        },
+    )
+    try:
+        _invoke_eval_worker(owner, run_id)
+    except Exception as exc:  # noqa: BLE001 - report, never 500 the admin page
+        ai_assistant_repo.update_eval_run(
+            owner,
+            run_id,
+            status="failed",
+            error=f"Could not start the evaluation worker: {str(exc)[:300]}",
+            completedAt=now_iso(),
+        )
+        return _json(503, {"error": str(exc)[:300], "runId": run_id})
+    return _json(202, {"run": _public(run)})
+
+
+def _invoke_eval_worker(owner: str, run_id: str) -> None:
+    """Start the background batch in user-api (no token — IAM is the boundary)."""
+    function = str(
+        os.environ.get("USER_API_FUNCTION") or os.environ.get("EVAL_FUNCTION") or ""
+    ).strip()
+    if not function:
+        raise RuntimeError(
+            "AI Assistant evaluation is not configured on this deployment "
+            "(USER_API_FUNCTION is unset)."
+        )
+    import boto3  # noqa: PLC0415 - only on the start path
+
+    client = boto3.client("lambda", region_name=os.environ.get("AWS_REGION"))
+    client.invoke(
+        FunctionName=function,
+        InvocationType="Event",
+        Payload=json.dumps(
+            {
+                "__userApiAsync": "ai-assistant.eval",
+                "userId": owner,
+                "runId": run_id,
+                "startIndex": 0,
+            }
+        ).encode("utf-8"),
+    )
+
+
+def _case_artifact(run_id: str, case_id: str) -> dict[str, Any]:
+    """One case's full artifact (the answer, passages and per-metric errors)."""
+    from core.storage import Storage  # noqa: PLC0415 - only on the detail path
+
+    if not case_id:
+        return _json(400, {"error": "caseId is required"})
+    try:
+        artifact = Storage().get_json(layout.ai_assistant_eval_case_key(run_id, case_id))
+    except Exception as exc:  # noqa: BLE001 - report, never 500 the admin page
+        return _json(502, {"error": f"Could not read the case artifact: {str(exc)[:200]}"})
+    if artifact is None:
+        return _json(404, {"error": "Case artifact not found"})
+    return _json(200, {"artifact": artifact})
+
+
+def _delete_evaluation(run_id: str, owner: str) -> dict[str, Any]:
+    from core.storage import Storage  # noqa: PLC0415
+
+    run = ai_assistant_repo.get_eval_run(owner, run_id)
+    if not run:
+        return _json(404, {"error": "Evaluation run not found"})
+    if str(run.get("status") or "") in {"queued", "running"}:
+        return _json(
+            409,
+            {
+                "error": (
+                    "This run is still working; deleting it mid-flight would orphan "
+                    "the batch. Wait for it to finish, or leave it and start another."
+                )
+            },
+        )
+    try:
+        ai_assistant_repo.delete_eval_run(owner, run_id)
+    except Exception as exc:  # noqa: BLE001
+        return _json(502, {"error": f"Could not delete the run: {str(exc)[:200]}"})
+    try:
+        Storage().delete_prefix(layout.ai_assistant_eval_prefix(run_id))
+    except Exception as exc:  # noqa: BLE001 - the run is gone; artifacts are best-effort
+        print(f"ai-assistant eval artifact cleanup failed: {exc!r}")
+    return _json(200, {"deleted": True, "runId": run_id})
 
 
 # --- knowledge ----------------------------------------------------------------

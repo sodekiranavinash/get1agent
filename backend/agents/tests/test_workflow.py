@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
+from typing import Any
 from unittest import mock
 from pathlib import Path
 
@@ -15,6 +17,7 @@ from workflow import events  # noqa: E402
 from workflow.build import _graph_block, _host_config, _memory_tools, _team_block  # noqa: E402
 from workflow.run import _final_answer, _node_payload, _sink_nodes  # noqa: E402
 from workflow.store import merge_config, resolve_agent_nodes  # noqa: E402
+from workflow.swarm import _clean_steps, _fallback_steps, run_planned_swarm  # noqa: E402
 
 
 class MemoryToolTests(unittest.TestCase):
@@ -211,6 +214,192 @@ class FinalAnswerTests(unittest.TestCase):
         self.assertEqual(_final_answer("graph", "host-synth", [], text, ["a"]), "only")
 
 
+class _FakeAgent:
+    """A Strands-shaped agent: text chunks, then a result event."""
+
+    class _Metrics:
+        def __init__(self, usage: dict[str, int]) -> None:
+            self.accumulated_usage = usage
+
+    class _Result:
+        def __init__(self, text: str, usage: dict[str, int]) -> None:
+            self.text = text
+            self.metrics = _FakeAgent._Metrics(usage)
+            self.interrupts: list[Any] = []
+            self.stop_reason = "end_turn"
+
+        def __str__(self) -> str:
+            return self.text
+
+    def __init__(self, replies: list[str], usage: dict[str, int] | None = None) -> None:
+        self.replies = replies
+        self.usage = usage or {"inputTokens": 1, "outputTokens": 2, "totalTokens": 3}
+        self.prompts: list[str] = []
+
+    async def stream_async(self, prompt: str):
+        self.prompts.append(prompt)
+        for chunk in self.replies:
+            yield {"data": chunk}
+        yield {"result": self._Result("".join(self.replies), self.usage)}
+
+    async def invoke_async(self, prompt: str) -> "_FakeAgent._Result":
+        self.prompts.append(prompt)
+        return self._Result("".join(self.replies), self.usage)
+
+
+class PlannedSwarmTests(unittest.IsolatedAsyncioTestCase):
+    MEMBERS = [
+        {
+            "nodeId": "match-agent",
+            "agentName": "match-agent",
+            "description": "computes things",
+            "agent": _FakeAgent(["F(10) is 55"]),
+        },
+        {
+            "nodeId": "career-agent",
+            "agentName": "career-agent",
+            "description": "reads resumes",
+            "agent": _FakeAgent(["No resume attached"]),
+        },
+        {
+            "nodeId": "unused-agent",
+            "agentName": "unused-agent",
+            "description": "not needed",
+            "agent": _FakeAgent(["should not run"]),
+        },
+    ]
+    META = {
+        "host": {"agentName": "Host"},
+        "match-agent": {"agentName": "match-agent"},
+        "career-agent": {"agentName": "career-agent"},
+        "unused-agent": {"agentName": "unused-agent"},
+        "host-synth": {"agentName": "Host"},
+    }
+
+    async def _frames(self, steps: list[dict[str, str]], *, plan_ok: bool = True,
+                      planner_model: str = ""):
+        if plan_ok:
+            planner = _FakeAgent([json.dumps({"steps": steps})])
+        else:
+            planner = _FakeAgent(["not json at all"])
+        synth = _FakeAgent(["Your resume: … and F(10) = 55."])
+        usage: dict[str, Any] = {}
+        frames = [
+            frame
+            async for frame in run_planned_swarm(
+                {"planner": planner, "members": self.MEMBERS, "synth": synth},
+                question="check my resume and find F(10)",
+                planner_model=planner_model,
+                usage=usage,
+                node_meta=self.META,
+            )
+        ]
+        return frames, usage, planner, synth
+
+    async def test_the_plan_frame_names_the_planner_model(self) -> None:
+        # The run card says which model planned the work, so a slow or poor plan
+        # is attributable without reading a trace.
+        frames, _, _, _ = await self._frames(
+            [{"agent": "match-agent", "task": "Compute F(10)."}],
+            planner_model="deepseek.v3.2",
+        )
+        plan = next(frame for frame in frames if frame["type"] == "plan")
+        self.assertEqual(plan["model"], "deepseek.v3.2")
+
+    async def test_every_planned_step_runs_and_the_host_answers(self) -> None:
+        frames, usage, planner, synth = await self._frames(
+            [
+                {"agent": "match-agent", "task": "Compute F(10)."},
+                {"agent": "career-agent", "task": "Review the resume."},
+            ]
+        )
+        plan = next(frame for frame in frames if frame["type"] == "plan")
+        self.assertEqual(
+            [step["nodeId"] for step in plan["steps"]], ["match-agent", "career-agent"]
+        )
+        # The unplanned agent is reported as skipped, never left "queued".
+        self.assertIn(
+            {"type": "node.skipped", "nodeId": "unused-agent"}, frames
+        )
+        started = [f["nodeId"] for f in frames if f["type"] == "node.started"]
+        self.assertEqual(
+            started, ["host", "match-agent", "career-agent", "host-synth"]
+        )
+        handoffs = [f for f in frames if f["type"] == "node.handoff"]
+        self.assertEqual(
+            [(f["from"], f["to"], f["message"]) for f in handoffs],
+            [
+                (["host"], ["match-agent"], "Compute F(10)."),
+                (["match-agent"], ["career-agent"], "Review the resume."),
+            ],
+        )
+        # Each step saw the earlier step's output; the synthesizer saw both.
+        self.assertIn("Compute F(10).", self.MEMBERS[0]["agent"].prompts[-1])
+        self.assertIn("F(10) is 55", self.MEMBERS[1]["agent"].prompts[-1])
+        self.assertIn("Review the resume.", self.MEMBERS[1]["agent"].prompts[-1])
+        self.assertNotIn("should not run", synth.prompts[-1])
+        self.assertIn("F(10) is 55", synth.prompts[-1])
+        self.assertIn("No resume attached", synth.prompts[-1])
+        # The answer is the synthesizer's text, streamed on the answer node.
+        answer_text = "".join(
+            frame["event"]["data"]
+            for frame in frames
+            if frame["type"] == "node.stream"
+            and frame["nodeId"] == "host-synth"
+            and frame["event"]["type"] == "text"
+        )
+        self.assertEqual(answer_text, "Your resume: … and F(10) = 55.")
+        # Planner + two steps + synthesis are all charged.
+        self.assertEqual(usage["totalTokens"], 12)
+
+    async def test_a_bad_plan_runs_every_agent_exactly_once(self) -> None:
+        frames, _usage, _planner, _synth = await self._frames([], plan_ok=False)
+        plan = next(frame for frame in frames if frame["type"] == "plan")
+        self.assertEqual(
+            [step["nodeId"] for step in plan["steps"]],
+            ["match-agent", "career-agent", "unused-agent"],
+        )
+        self.assertFalse([frame for frame in frames if frame["type"] == "node.skipped"])
+
+
+class CleanStepsTests(unittest.TestCase):
+    MEMBERS = [
+        {"nodeId": "researcher", "agentName": "Researcher"},
+        {"nodeId": "writer", "agentName": "Writer"},
+    ]
+
+    def test_keeps_real_agents_and_drops_the_rest(self) -> None:
+        steps = _clean_steps(
+            {
+                "steps": [
+                    {"agent": "`researcher`", "task": "find the facts"},
+                    {"agent": "Writer", "task": "write it up"},
+                    {"agent": "host", "task": "answer"},
+                    {"agent": "invented", "task": "x"},
+                    {"agent": "writer", "task": "   "},
+                    {"agent": "researcher", "task": "find the facts"},
+                ]
+            },
+            self.MEMBERS,
+        )
+        self.assertEqual(
+            steps,
+            [
+                {"agent": "researcher", "task": "find the facts"},
+                {"agent": "writer", "task": "write it up"},
+            ],
+        )
+
+    def test_no_plan_means_every_agent_once(self) -> None:
+        self.assertEqual(
+            _fallback_steps(self.MEMBERS, "do it"),
+            [
+                {"agent": "researcher", "task": "do it"},
+                {"agent": "writer", "task": "do it"},
+            ],
+        )
+
+
 class NodePayloadTests(unittest.TestCase):
     def test_node_ids_and_host_stage_are_emitted(self) -> None:
         payload = _node_payload(
@@ -252,6 +441,84 @@ class HostConfigTests(unittest.TestCase):
         base, _ = _host_config({"input": {"prompt": "x"}}, "markdown", None)
         self.assertNotIn("answerMode", base)
         self.assertNotIn("reasoning", base)
+
+    def test_a_concrete_host_model_override_wins(self) -> None:
+        # The chat composer's model picker applies to the host for that run —
+        # over the saved host model *and* over automatic routing.
+        _, model_id = _host_config(
+            {"input": {"model": "zai.glm-4.7-flash"}},
+            "markdown",
+            {"model": "deepseek.v3.2"},
+            auto_model="global.amazon.nova-2-lite-v1:0",
+        )
+        self.assertEqual(model_id, "deepseek.v3.2")
+
+    def test_an_auto_override_uses_the_routed_model(self) -> None:
+        # "Auto" means "choose one for this run", not "use the saved model".
+        _, model_id = _host_config(
+            {"input": {"model": "zai.glm-4.7-flash"}},
+            "markdown",
+            {"model": "auto"},
+            auto_model="deepseek.v3.2",
+        )
+        self.assertEqual(model_id, "deepseek.v3.2")
+
+    def test_no_override_keeps_the_saved_host_model(self) -> None:
+        _, model_id = _host_config(
+            {"input": {"model": "zai.glm-4.7-flash"}}, "markdown", {"model": ""}
+        )
+        self.assertEqual(model_id, "zai.glm-4.7-flash")
+
+    def test_the_run_frame_model_matches_the_built_host(self) -> None:
+        # `run.started` names host_model_id(...) *before* any agent is built, so
+        # that value must be exactly what the built host runs on — otherwise the
+        # chat would label the answer with a model it did not use.
+        from workflow.build import host_model_id
+
+        cases: list[tuple[dict[str, Any], dict[str, Any], str | None]] = [
+            ({"input": {"model": "zai.glm-4.7-flash"}}, {}, None),
+            ({"input": {"model": "auto"}}, {}, "deepseek.v3.2"),
+            ({"input": {"model": "auto"}}, {"model": "auto"}, "deepseek.v3.2"),
+            (
+                {"input": {"model": "auto"}},
+                {"model": "qwen.qwen3-next-80b-a3b"},
+                "deepseek.v3.2",
+            ),
+        ]
+        for workflow_config, overrides, auto_model in cases:
+            _, built = _host_config(
+                workflow_config, "markdown", overrides, auto_model=auto_model
+            )
+            self.assertEqual(
+                host_model_id(workflow_config, overrides, auto_model), built
+            )
+
+
+class PlannerModelTests(unittest.TestCase):
+    def test_the_planner_uses_the_chosen_model(self) -> None:
+        from agentflow.config import load_config
+        from workflow.swarm import build_planner
+
+        config = load_config()
+        with mock.patch(
+            "workflow.swarm.build_model", return_value="model"
+        ) as build, mock.patch("strands.Agent"):
+            build_planner(config, "c1", "deepseek.v3.2")
+        self.assertEqual(build.call_args.args[1], "deepseek.v3.2")
+
+    def test_without_a_choice_the_platform_planner_is_used(self) -> None:
+        from agentflow.config import load_config
+        from agentflow.models import resolve_model_id
+        from workflow.swarm import build_planner
+
+        config = load_config()
+        with mock.patch(
+            "workflow.swarm.build_model", return_value="model"
+        ) as build, mock.patch("strands.Agent"):
+            build_planner(config, "c1", "")
+        self.assertEqual(
+            build.call_args.args[1], resolve_model_id(config.planner_model)
+        )
 
 
 class AgentSelectionTests(unittest.TestCase):

@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Cpu,
   KeyRound,
+  ListOrdered,
   Network,
   Send,
   ShieldCheck,
@@ -41,6 +42,10 @@ export type ChatTarget = {
   model?: string | null
   /** The workflow's current agent ids, when the target is a workflow. */
   agentIds?: string[]
+  /** The workflow's mode, when the target is a workflow. */
+  mode?: 'graph' | 'swarm'
+  /** The workflow's saved planner model (swarm only; empty = platform default). */
+  plannerModel?: string | null
 }
 
 /** One row of the context breakdown tooltip. */
@@ -58,7 +63,8 @@ function BreakdownRow({ label, value }: { label: string; value?: number }) {
 /** Context-window fill ring (hover for the token breakdown), like an editor's meter. */
 function ContextMeter({ context }: { context: RunContext }) {
   const pct = Math.max(0, Math.min(100, Math.round(context.ratio * 100)))
-  const tone = context.full ? 'text-accent' : pct >= 80 ? 'text-warning' : 'text-muted'
+  // Two-tone ring: the filled arc carries the state colour, the remainder a neutral track.
+  const arc = context.full ? 'text-rose' : pct >= 80 ? 'text-warning' : 'text-accent'
   const radius = 7
   const circumference = 2 * Math.PI * radius
   const dash = circumference * Math.min(1, Math.max(0, context.ratio))
@@ -69,24 +75,25 @@ function ContextMeter({ context }: { context: RunContext }) {
       <TooltipTrigger asChild>
         <button
           type="button"
-          className={`ml-auto flex items-center gap-1.5 rounded-md px-1 py-0.5 text-[10.5px] tabular-nums hover:bg-raised ${tone}`}
+          aria-label={`Context window ${pct}% full`}
+          className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[11px] font-semibold tabular-nums transition-colors hover:bg-raised/60 ${arc}`}
         >
-          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
             <circle
               cx="9"
               cy="9"
               r={radius}
               fill="none"
-              strokeWidth="2"
+              strokeWidth="2.5"
               stroke="currentColor"
-              className="opacity-20"
+              className="text-border-strong"
             />
             <circle
               cx="9"
               cy="9"
               r={radius}
               fill="none"
-              strokeWidth="2"
+              strokeWidth="2.5"
               strokeLinecap="round"
               stroke="currentColor"
               strokeDasharray={`${dash} ${circumference}`}
@@ -137,7 +144,7 @@ function PickerButton({
     <button
       type="button"
       disabled={disabled}
-      className="inline-flex h-7 max-w-[168px] items-center gap-1.5 rounded-full border border-border bg-raised/60 px-2.5 text-left transition-colors hover:border-border-strong hover:bg-raised disabled:cursor-not-allowed disabled:opacity-60"
+      className="inline-flex h-7 max-w-[168px] items-center gap-1.5 rounded-md border border-border bg-raised/60 px-2.5 text-left transition-colors hover:border-border-strong hover:bg-raised disabled:cursor-not-allowed disabled:opacity-60"
     >
       <span className="shrink-0 text-subtle">{icon}</span>
       <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-foreground">
@@ -154,6 +161,9 @@ export function ChatComposer({
   onTargetChange,
   model,
   onModelChange,
+  /** Swarm planner model (workflow targets only; empty = platform default). */
+  plannerModel,
+  onPlannerModelChange,
   providerSecrets,
   answerMode,
   onAnswerModeChange,
@@ -179,6 +189,9 @@ export function ChatComposer({
   onTargetChange: (id: string) => void
   model: string
   onModelChange: (model: string) => void
+  /** Swarm planner model (workflow targets only). */
+  plannerModel?: string
+  onPlannerModelChange?: (model: string) => void
   /** The user's Vault provider secrets, offered as model sources. */
   providerSecrets: VaultSecret[]
   answerMode: AgentAnswerMode
@@ -204,6 +217,7 @@ export function ChatComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [agentOpen, setAgentOpen] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
+  const [plannerOpen, setPlannerOpen] = useState(false)
   const [modeOpen, setModeOpen] = useState(false)
   const [reasoningOpen, setReasoningOpen] = useState(false)
 
@@ -218,6 +232,8 @@ export function ChatComposer({
   const noTargets = targets.length === 0
   const selectedTarget = targets.find((target) => target.id === targetId) ?? null
   const isWorkflow = selectedTarget?.kind === 'workflow'
+  // A swarm plans before it runs, so the planner is a model of its own to pick.
+  const isSwarm = isWorkflow && selectedTarget?.mode === 'swarm'
   const agents = targets.filter((target) => target.kind === 'agent')
   const workflows = targets.filter((target) => target.kind === 'workflow')
   const vaultSelection = decodeVaultModel(model)
@@ -235,9 +251,70 @@ export function ChatComposer({
 
   return (
     <div className="shrink-0 border-t border-border/60 bg-canvas px-4 pt-3 pb-4 lg:px-6">
-      <div className="mx-auto w-full max-w-3xl">
-        <div className="rounded-2xl border border-border-strong/70 bg-canvas shadow-panel transition-colors focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/15">
-          <div className="flex flex-wrap items-center gap-2 px-3 pt-3">
+      <div className="mx-auto w-full max-w-4xl">
+        <div className="rounded-lg border border-border-strong/70 bg-canvas shadow-panel transition-colors focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/15">
+          {contextFull ? (
+            <div className="mx-2.5 mt-2.5 rounded-lg border border-warning/25 bg-warning-soft px-3 py-2 text-[11.5px] text-warning">
+              This conversation has reached the model's context limit. Start a new
+              conversation to continue.
+            </div>
+          ) : null}
+
+          <div className="flex items-end gap-2 px-2 pt-2.5 pb-1">
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={value}
+              onChange={(event) => onValueChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault()
+                  if (canSend && !running && !contextFull) onSend()
+                }
+              }}
+              placeholder={
+                contextFull
+                  ? 'Context limit reached — start a new conversation…'
+                  : noTargets
+                    ? 'Create an agent or workflow first…'
+                    : 'Ask anything…'
+              }
+              disabled={noTargets || contextFull}
+              className="scrollbar-thin max-h-[200px] flex-1 resize-none bg-transparent px-2 py-1.5 text-[13px] leading-relaxed text-foreground outline-none placeholder:text-subtle disabled:opacity-60"
+            />
+
+            {context ? <ContextMeter context={context} /> : null}
+
+            {running ? (
+              <Button
+                variant="outline"
+                size="md"
+                icon={<Square className="size-3.5" />}
+                onClick={onStop}
+              >
+                Stop
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                size="md"
+                icon={<Send className="size-3.5" />}
+                onClick={onSend}
+                disabled={!canSend || !configured || contextFull}
+                title={
+                  contextFull
+                    ? 'Context limit reached — start a new conversation'
+                    : configured
+                      ? undefined
+                      : 'Set VITE_AGENT_RUN_URL to chat'
+                }
+              >
+                Send
+              </Button>
+            )}
+          </div>
+
+          <div className="mt-1 flex flex-wrap items-center gap-2 border-t border-border/60 px-3 py-2">
             <Popover open={agentOpen} onOpenChange={setAgentOpen}>
               <PopoverTrigger asChild>
                 <span>
@@ -326,31 +403,158 @@ export function ChatComposer({
               </PopoverContent>
             </Popover>
 
-            {isWorkflow ? null : (
-              <Popover open={modelOpen} onOpenChange={setModelOpen}>
+            <Popover open={modelOpen} onOpenChange={setModelOpen}>
+              <PopoverTrigger asChild>
+                <span>
+                  <PickerButton
+                    icon={<Cpu className="size-3" />}
+                    label={modelLabel}
+                    disabled={running}
+                  />
+                </span>
+              </PopoverTrigger>
+              <PopoverContent side="top" align="start" className="w-72 p-1.5">
+                <p className="px-2 py-1.5 text-[10px] font-semibold tracking-[0.12em] text-subtle uppercase">
+                  {isWorkflow ? 'Host model' : 'Choose a model'}
+                </p>
+                {isWorkflow ? (
+                  <p className="px-2 pb-1.5 text-[10.5px] text-subtle">
+                    Coordinates the workflow and writes the final answer.
+                  </p>
+                ) : null}
+                <div className="scrollbar-thin max-h-80 overflow-y-auto">
+                  {[AUTO_AGENT_MODEL_OPTION, ...AGENT_MODELS].map((entry) => {
+                    const active = entry.id === model
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        onClick={() => {
+                          onModelChange(entry.id)
+                          setModelOpen(false)
+                        }}
+                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                          active ? 'bg-accent-soft' : 'hover:bg-raised'
+                        }`}
+                      >
+                        <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-info-soft text-info">
+                          <Cpu className="size-3.5" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[12.5px] font-medium text-foreground">
+                            {entry.label}
+                          </span>
+                          <span className="block truncate text-[10.5px] text-subtle">
+                            {entry.blurb}
+                          </span>
+                        </span>
+                        {active ? <Check className="size-3.5 shrink-0 text-accent" /> : null}
+                      </button>
+                    )
+                  })}
+                  {!isWorkflow && providerSecrets.length > 0 ? (
+                    <>
+                      <p className="px-2 pt-2 pb-1 text-[10px] font-semibold tracking-[0.12em] text-subtle uppercase">
+                        Your providers
+                      </p>
+                      {providerSecrets.flatMap((secret) => {
+                        const secretModels = secret.models.length
+                          ? secret.models
+                          : secret.defaultModel
+                            ? [secret.defaultModel]
+                            : ['']
+                        return secretModels.map((secretModel) => {
+                          const value = encodeVaultModel(secret.id, secretModel)
+                          const active = value === model
+                          return (
+                            <button
+                              key={value}
+                              type="button"
+                              onClick={() => {
+                                onModelChange(value)
+                                setModelOpen(false)
+                              }}
+                              className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                                active ? 'bg-accent-soft' : 'hover:bg-raised'
+                              }`}
+                            >
+                              <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent">
+                                <KeyRound className="size-3.5" />
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-[12.5px] font-medium text-foreground">
+                                  {secretModel
+                                    ? vaultModelLabel(secretModel, secret.modelLabels)
+                                    : secret.label}
+                                </span>
+                                <span className="block truncate text-[10.5px] text-subtle">
+                                  {secretModel
+                                    ? `${secret.label} · ${secretModel}`
+                                    : `${secret.label} · Vault`}
+                                </span>
+                              </span>
+                              {active ? <Check className="size-3.5 shrink-0 text-accent" /> : null}
+                            </button>
+                          )
+                        })
+                      })}
+                    </>
+                  ) : null}
+                </div>
+              </PopoverContent>
+            </Popover>
+
+            {isSwarm && onPlannerModelChange ? (
+              <Popover open={plannerOpen} onOpenChange={setPlannerOpen}>
                 <PopoverTrigger asChild>
                   <span>
                     <PickerButton
-                      icon={<Cpu className="size-3" />}
-                      label={modelLabel}
+                      icon={<ListOrdered className="size-3" />}
+                      label={plannerModel ? agentModelLabel(plannerModel) : 'Default planner'}
                       disabled={running}
                     />
                   </span>
                 </PopoverTrigger>
                 <PopoverContent side="top" align="start" className="w-72 p-1.5">
                   <p className="px-2 py-1.5 text-[10px] font-semibold tracking-[0.12em] text-subtle uppercase">
-                    Choose a model
+                    Planner model
+                  </p>
+                  <p className="px-2 pb-1.5 text-[10.5px] text-subtle">
+                    Splits the question into the agent steps this swarm runs.
                   </p>
                   <div className="scrollbar-thin max-h-80 overflow-y-auto">
-                    {[AUTO_AGENT_MODEL_OPTION, ...AGENT_MODELS].map((entry) => {
-                      const active = entry.id === model
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onPlannerModelChange('')
+                        setPlannerOpen(false)
+                      }}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                        plannerModel ? 'hover:bg-raised' : 'bg-accent-soft'
+                      }`}
+                    >
+                      <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-raised text-subtle">
+                        <ListOrdered className="size-3.5" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[12.5px] font-medium text-foreground">
+                          Platform default
+                        </span>
+                        <span className="block truncate text-[10.5px] text-subtle">
+                          The workspace's fast planning model.
+                        </span>
+                      </span>
+                      {plannerModel ? null : <Check className="size-3.5 shrink-0 text-accent" />}
+                    </button>
+                    {AGENT_MODELS.map((entry) => {
+                      const active = entry.id === plannerModel
                       return (
                         <button
                           key={entry.id}
                           type="button"
                           onClick={() => {
-                            onModelChange(entry.id)
-                            setModelOpen(false)
+                            onPlannerModelChange(entry.id)
+                            setPlannerOpen(false)
                           }}
                           className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
                             active ? 'bg-accent-soft' : 'hover:bg-raised'
@@ -371,58 +575,10 @@ export function ChatComposer({
                         </button>
                       )
                     })}
-                    {providerSecrets.length > 0 ? (
-                      <>
-                        <p className="px-2 pt-2 pb-1 text-[10px] font-semibold tracking-[0.12em] text-subtle uppercase">
-                          Your providers
-                        </p>
-                        {providerSecrets.flatMap((secret) => {
-                          const secretModels = secret.models.length
-                            ? secret.models
-                            : secret.defaultModel
-                              ? [secret.defaultModel]
-                              : ['']
-                          return secretModels.map((secretModel) => {
-                            const value = encodeVaultModel(secret.id, secretModel)
-                            const active = value === model
-                            return (
-                              <button
-                                key={value}
-                                type="button"
-                                onClick={() => {
-                                  onModelChange(value)
-                                  setModelOpen(false)
-                                }}
-                                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                                  active ? 'bg-accent-soft' : 'hover:bg-raised'
-                                }`}
-                              >
-                                <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent">
-                                  <KeyRound className="size-3.5" />
-                                </span>
-                                <span className="min-w-0 flex-1">
-                                  <span className="block truncate text-[12.5px] font-medium text-foreground">
-                                    {secretModel
-                                      ? vaultModelLabel(secretModel, secret.modelLabels)
-                                      : secret.label}
-                                  </span>
-                                  <span className="block truncate text-[10.5px] text-subtle">
-                                    {secretModel
-                                      ? `${secret.label} · ${secretModel}`
-                                      : `${secret.label} · Vault`}
-                                  </span>
-                                </span>
-                                {active ? <Check className="size-3.5 shrink-0 text-accent" /> : null}
-                              </button>
-                            )
-                          })
-                        })}
-                      </>
-                    ) : null}
                   </div>
                 </PopoverContent>
               </Popover>
-            )}
+            ) : null}
 
             <Popover open={modeOpen} onOpenChange={setModeOpen}>
                 <PopoverTrigger asChild>
@@ -524,7 +680,7 @@ export function ChatComposer({
                   ? 'Auto-approve on — the agent assumes the best option instead of asking'
                   : 'Auto-approve off — the agent asks when it is unsure'
               }
-              className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                 autoApprove
                   ? 'border-accent/40 bg-accent-soft text-accent'
                   : 'border-border bg-raised/60 text-muted hover:border-border-strong hover:text-foreground'
@@ -552,72 +708,9 @@ export function ChatComposer({
               />
             )}
 
-            {context ? (
-              <ContextMeter context={context} />
-            ) : (
-              <span className="ml-auto hidden text-[10.5px] text-subtle sm:inline">
-                Enter to send · Shift + Enter for a new line
-              </span>
-            )}
-          </div>
-
-          {contextFull ? (
-            <div className="mx-2.5 mt-2 rounded-lg border border-warning/25 bg-warning-soft px-3 py-2 text-[11.5px] text-warning">
-              This conversation has reached the model's context limit. Start a new
-              conversation to continue.
-            </div>
-          ) : null}
-
-          <div className="flex items-end gap-2 p-2.5 pt-2">
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={value}
-              onChange={(event) => onValueChange(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault()
-                  if (canSend && !running && !contextFull) onSend()
-                }
-              }}
-              placeholder={
-                contextFull
-                  ? 'Context limit reached — start a new conversation…'
-                  : noTargets
-                    ? 'Create an agent or workflow first…'
-                    : 'Ask anything…'
-              }
-              disabled={noTargets || contextFull}
-              className="scrollbar-thin max-h-[200px] flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[13px] leading-relaxed text-foreground outline-none placeholder:text-subtle disabled:opacity-60"
-            />
-
-            {running ? (
-              <Button
-                variant="outline"
-                size="md"
-                icon={<Square className="size-3.5" />}
-                onClick={onStop}
-              >
-                Stop
-              </Button>
-            ) : (
-              <Button
-                variant="primary"
-                size="md"
-                icon={<Send className="size-3.5" />}
-                onClick={onSend}
-                disabled={!canSend || !configured || contextFull}
-                title={
-                  contextFull
-                    ? 'Context limit reached — start a new conversation'
-                    : configured
-                      ? undefined
-                      : 'Set VITE_AGENT_RUN_URL to chat'
-                }
-              >
-                Send
-              </Button>
-            )}
+            <span className="ml-auto hidden text-[10.5px] text-subtle sm:inline">
+              Enter to send · Shift + Enter for a new line
+            </span>
           </div>
         </div>
       </div>

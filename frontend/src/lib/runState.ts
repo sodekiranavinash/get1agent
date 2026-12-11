@@ -8,6 +8,7 @@
 
 import type {
   AgentAttachmentRef,
+  AgentMemoryRef,
   AgentPlanTodo,
   AgentRunEvent,
   AgentSkillRef,
@@ -27,6 +28,7 @@ import {
   type ChatToolCall,
   type ChatTurnStatus,
 } from './chat'
+import { claimResultRow, claimToolRow, newLocalToolId } from './toolCalls'
 
 /** The run fields shared by a chat turn and a builder run. */
 export type RunFields = {
@@ -40,6 +42,8 @@ export type RunFields = {
   humanQuestion?: ChatQuestion
   /** Skills folded into the system prompt for this run (not tools). */
   skills: AgentSkillRef[]
+  /** Long-term memory records injected into this run's model calls. */
+  memory: AgentMemoryRef[]
   /** Storage files attached to this run (downloaded + extracted server-side). */
   attachments?: AgentAttachmentRef[]
   tools: ChatToolCall[]
@@ -64,6 +68,7 @@ export function createRunFields(startedAt = Date.now()): RunFields {
     plan: null,
     planning: true,
     skills: [],
+    memory: [],
     tools: [],
     sources: [],
     status: 'streaming',
@@ -280,6 +285,16 @@ function sourceKey(source: ChatSource): string {
   return source.url || `${source.kind}:${source.title}:${source.subtitle ?? ''}`
 }
 
+/** Re-key a plan's tool rows when a call's placeholder id is replaced by the real one. */
+function renameTool(plan: ChatPlan | null, fromId: string, toId: string): ChatPlan | null {
+  if (!plan) return plan
+  return mapTodos(plan, (todo) =>
+    todo.tools.some((tool) => tool.id === fromId)
+      ? { ...todo, tools: todo.tools.map((tool) => (tool.id === fromId ? { ...tool, id: toId } : tool)) }
+      : todo,
+  )
+}
+
 function mergeSources(current: ChatSource[], incoming: ChatSource[]): ChatSource[] {
   const seen = new Set(current.map(sourceKey))
   const next = [...current]
@@ -297,29 +312,27 @@ function applyToolStart<T extends RunFields>(
   event: Extract<AgentRunEvent, { type: 'tool.start' }>,
 ): T {
   const formatted = formatToolInput(event.input)
-  const refresh = (toolId: string): T => ({
-    ...state,
-    planning: false,
-    tools: state.tools.map((tool) =>
-      tool.id === toolId ? { ...tool, input: formatted || tool.input } : tool,
-    ),
-    plan: updateTool(state.plan, toolId, (tool) => ({
-      ...tool,
-      input: formatted || tool.input,
-    })),
-  })
-  if (event.toolUseId && state.tools.some((tool) => tool.id === event.toolUseId)) {
-    return refresh(event.toolUseId)
+  const existing = claimToolRow(state.tools, event.name, event.toolUseId)
+  if (existing) {
+    // The real id replaces the placeholder the id-less frame created — one row,
+    // never a second "running" copy of the same call.
+    const id = event.toolUseId || existing.id
+    const plan = existing.id === id ? state.plan : renameTool(state.plan, existing.id, id)
+    return {
+      ...state,
+      planning: false,
+      tools: state.tools.map((tool) =>
+        tool.id === existing.id ? { ...tool, id, input: formatted || tool.input } : tool,
+      ),
+      plan: updateTool(plan, id, (tool) => ({
+        ...tool,
+        input: formatted || tool.input,
+      })),
+    }
   }
-  const running = !event.toolUseId
-    ? [...state.tools]
-        .reverse()
-        .find((tool) => tool.status === 'running' && tool.name === event.name)
-    : undefined
-  if (running) return refresh(running.id)
 
   const tool: ChatToolCall = {
-    id: event.toolUseId || crypto.randomUUID(),
+    id: event.toolUseId || newLocalToolId(),
     name: event.name,
     status: 'running',
     input: formatted,
@@ -376,10 +389,12 @@ function applyToolResult<T extends RunFields>(
 ): T {
   const status: ChatToolCall['status'] = event.status === 'error' ? 'error' : 'success'
   const formattedInput = event.input ? formatToolInput(event.input) : undefined
-  const targetId =
-    event.toolUseId ??
-    [...state.tools].reverse().find((tool) => tool.status === 'running')?.id
-  if (!targetId) return state
+  const target = claimResultRow(state.tools, event.toolUseId)
+  if (!target) return state
+  // A result that names the call resolves (and re-keys) the placeholder row.
+  const targetId = event.toolUseId || target.id
+  const plan =
+    target.id === targetId ? state.plan : renameTool(state.plan, target.id, targetId)
 
   const incoming: ChatSource[] = (event.sources ?? []).map((source, index) => ({
     ...source,
@@ -388,9 +403,10 @@ function applyToolResult<T extends RunFields>(
   return {
     ...state,
     tools: state.tools.map((tool) =>
-      tool.id === targetId
+      tool.id === target.id
         ? {
             ...tool,
+            id: targetId,
             status,
             output: event.data || tool.output,
             input: formattedInput || tool.input,
@@ -402,7 +418,7 @@ function applyToolResult<T extends RunFields>(
     ),
     sources: mergeSources(state.sources, incoming),
     plan: finishTool(
-      state.plan,
+      plan,
       targetId,
       status,
       event.data,
@@ -421,6 +437,8 @@ export function reduceRunEvent<T extends RunFields>(state: T, event: AgentRunEve
       return { ...state, runId: event.runId }
     case 'skills':
       return { ...state, skills: event.skills ?? [] }
+    case 'memory':
+      return { ...state, memory: event.entries ?? [] }
     case 'attachments':
       return { ...state, attachments: event.files ?? [] }
     case 'plan.started':

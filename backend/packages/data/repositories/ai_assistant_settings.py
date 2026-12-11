@@ -40,8 +40,10 @@ DEFAULT_MODEL = "nvidia.nemotron-nano-3-30b"
 DEFAULT_CLASSIFIER_MODEL = "zai.glm-4.7-flash"
 #: Used only for `how_to` questions that need reasoning.
 DEFAULT_REASONING_MODEL = "deepseek.v3.2"
-#: Evaluations judge — deliberately never the model under test.
-DEFAULT_JUDGE_MODEL = "amazon.nova-2-lite-v1:0"
+#: Evaluations judge — deliberately never the model under test. The bare
+#: `amazon.nova-2-lite-v1:0` id is **not** invocable on-demand in this account;
+#: only the `global.` inference profile is.
+DEFAULT_JUDGE_MODEL = "global.amazon.nova-2-lite-v1:0"
 
 DEFAULT_MAX_AGENT_STEPS = 6
 DEFAULT_MAX_INPUT_CHARS = 2_000
@@ -188,6 +190,23 @@ def defaults() -> dict[str, Any]:
     return {field: _env_default(field, fallback) for field, fallback in _DEFAULTS.items()}
 
 
+#: Bedrock ids that look right but are **not invocable on-demand** in this
+#: account. The plain Nova 2 Lite foundation-model id is the trap: it is the
+#: obvious-looking value for a judge, and every call fails with
+#: ``ValidationException: ... with on-demand throughput isn't supported``. Map it
+#: to the global inference profile on read, so a stored setting or a stale env
+#: var cannot silently break evaluations (RAGAS records a per-metric error but the
+#: report just looks empty).
+_MODEL_ALIASES = {
+    "amazon.nova-2-lite-v1:0": "global.amazon.nova-2-lite-v1:0",
+}
+
+
+def _model_id(value: Any) -> str:
+    name = str(value or "").strip()
+    return _MODEL_ALIASES.get(name, name)
+
+
 def normalize(item: dict[str, Any] | None) -> dict[str, Any]:
     """Merge a stored item over the defaults, coercing every type."""
     base = defaults()
@@ -195,10 +214,14 @@ def normalize(item: dict[str, Any] | None) -> dict[str, Any]:
     return {
         "enabled": _coerce_bool(stored.get("enabled"), base["enabled"]),
         "guestEnabled": _coerce_bool(stored.get("guestEnabled"), base["guestEnabled"]),
-        "model": str(stored.get("model") or base["model"]),
-        "classifierModel": str(stored.get("classifierModel") or base["classifierModel"]),
-        "reasoningModel": str(stored.get("reasoningModel") or base["reasoningModel"]),
-        "judgeModel": str(stored.get("judgeModel") or base["judgeModel"]),
+        "model": _model_id(stored.get("model") or base["model"]),
+        "classifierModel": _model_id(
+            stored.get("classifierModel") or base["classifierModel"]
+        ),
+        "reasoningModel": _model_id(
+            stored.get("reasoningModel") or base["reasoningModel"]
+        ),
+        "judgeModel": _model_id(stored.get("judgeModel") or base["judgeModel"]),
         "maxAgentSteps": _coerce_int(
             stored.get("maxAgentSteps"), base["maxAgentSteps"], minimum=1, maximum=20
         ),

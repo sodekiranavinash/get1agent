@@ -57,9 +57,15 @@ Resources, Marketplace, Labs, Manage, Help.
 - **Traces** (`/traces`) — every run, plus review queues; the only place to add
   a run to a dataset or a queue.
 - **Playground** (`/playground`) — replay a trace's LLM call, edit the prompt,
-  A/B models and judge the result.
-- **Evaluations** (`/evaluations`) — RAG or agent offline evaluations against
-  golden datasets.
+  A/B models and score the result with RAGAS.
+- **Evaluations** (`/evaluations`) — RAGAS scoring of a knowledge base over a
+  golden dataset (Datasets + Runs only; the lab's other surfaces have their own
+  pages).
+- **Agent tests** (`/agent-tests`) — run a saved agent on a dataset and score its
+  tool calls and answer **in code** (no LLM judge).
+- **A/B testing** (`/ab-testing`) — one retrieval, two generator models, one
+  report with a winner per metric and per question.
+- **Compare runs** (`/compare`) — diff two completed runs metric by metric.
 - **Metrics** (`/metrics`) — run volume, latency, cost, tokens and score averages.
 - **Knowledge** (`/knowledge-bases`) — create/list knowledge bases, upload or
   write documents, watch the ingestion activity, browse documents/tags.
@@ -117,7 +123,8 @@ never navigates them away.
 ## Navigation labels
 
 Dashboard · Chat · Storage · Agent builder · Workflow builder · Schedules ·
-MCP Builder · Traces · Playground · Evaluations · Metrics · Knowledge ·
+MCP Builder · Traces · Playground · Evaluations · Agent tests · A/B testing ·
+Compare runs · Metrics · Knowledge ·
 Agent skills · MCP Tools · Agents · Workflows · Vault · Guardrails · Platform ·
 Usage · Docs · Support
 

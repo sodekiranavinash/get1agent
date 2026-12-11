@@ -559,7 +559,7 @@ export function LoginPage() {
           <SectionHeading
             eyebrow="Evaluations & A/B testing"
             title="Measure quality, not vibes."
-            description="Run RAG evaluations against a golden dataset, then replay a trace across several models and score each one with the same judges."
+            description="Run RAGAS evaluations against a golden dataset, score an agent's tool calls in code, and compare two models on identical context."
           />
           <div className="mt-12 grid gap-4 lg:grid-cols-2">
             <Reveal>

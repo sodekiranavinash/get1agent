@@ -131,6 +131,7 @@ function SourceCard({
     ? pdfUrl(downloadUrl, ref.page, false)
     : source.image || source.favicon
   const site = siteLabel(source.url)
+  const published = knowledge ? '' : publishedLabel(source.publishedAt)
 
   const handleClick = () => {
     if (knowledge) onOpen(source)
@@ -180,11 +181,27 @@ function SourceCard({
           {source.title}
         </span>
         <span className="truncate text-[10.5px] text-subtle">
-          {knowledge ? source.subtitle : site}
+          {knowledge ? source.subtitle : [site, published].filter(Boolean).join(' · ')}
         </span>
       </div>
     </button>
   )
+}
+
+/**
+ * A web source's publication date as a short label (`9 Nov 2026`). The search
+ * provider returns ISO-8601 UTC, and may omit the date entirely — so an
+ * unknown or unparseable value renders as nothing rather than "Invalid Date".
+ */
+export function publishedLabel(value: string | null | undefined): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  })
 }
 
 function SourceViewer({
@@ -209,7 +226,13 @@ function SourceViewer({
         if (!open) onClose()
       }}
       title={source.title}
-      description={knowledge ? source.subtitle : siteLabel(source.url)}
+      description={
+        knowledge
+          ? source.subtitle
+          : [siteLabel(source.url), publishedLabel(source.publishedAt)]
+              .filter(Boolean)
+              .join(' · ')
+      }
       size="2xl"
     >
       {knowledge ? (

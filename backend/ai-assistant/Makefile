@@ -84,9 +84,16 @@ package:
 		"$$(date -u +%Y-%m-%dT%H:%M:%SZ)" > dist/unpacked/build-info.json
 	@# Keep the unpacked copy as `dist/pkg/`, which is also the zip's source.
 	mv dist/unpacked dist/pkg
+	@# Keep package metadata (minus the file list): LangChain's HTTP layer asks
+	@# `importlib.metadata` for `httpx2`'s version at import time, and stripping
+	@# every `.dist-info` turned that into `PackageNotFoundError` on any path
+	@# that reached `openai`. `RECORD` is the only large file and no metadata
+	@# reader needs it.
 	find dist/pkg -type d -name __pycache__ -prune -exec rm -rf {} +
-	find dist/pkg -type d -name "*.dist-info" -prune -exec rm -rf {} +
+	find dist/pkg -type d -name "*.dist-info" -exec rm -f {}/RECORD {}/RECORD.jws \;
 	find dist/pkg -type d -name tests -prune -exec rm -rf {} +
+	@# LangChain resolves httpx2's version from metadata at import time.
+	@ls -d dist/pkg/httpx2-*.dist-info >/dev/null 2>&1 || { echo "httpx2 metadata missing from the zip" >&2; exit 1; }
 	cd dist/pkg && zip -qXr ../function.zip .
 	@echo "ai-assistant zip: $$(du -h dist/function.zip | cut -f1) (unzipped $$(du -sh dist/pkg | cut -f1))"
 

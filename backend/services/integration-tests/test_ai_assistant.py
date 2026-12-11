@@ -296,7 +296,7 @@ def test_settings_defaults_are_model_and_limit_aware():
     assert settings["model"] == "nvidia.nemotron-nano-3-30b"
     assert settings["classifierModel"] == "zai.glm-4.7-flash"
     assert settings["reasoningModel"] == "deepseek.v3.2"
-    assert settings["judgeModel"] == "amazon.nova-2-lite-v1:0"
+    assert settings["judgeModel"] == "global.amazon.nova-2-lite-v1:0"
     assert settings["maxAgentSteps"] == 6
     assert settings["guestPerHour"] < settings["userPerHour"]
 

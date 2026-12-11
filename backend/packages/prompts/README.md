@@ -38,7 +38,7 @@ The name is the path — `agent/grounding` is `agent/grounding.md`.
   `str.format` — several prompts contain literal JSON and `format` chokes on
   their braces. A missing value raises instead of leaking `{{name}}` to the model.
 - **Group by area, name plainly.** `agent/answer-mode.summarize`,
-  `workflow/host.swarm`, `evals/faithfulness`. No dotted prefixes.
+  `workflow/host.swarm-synthesize`, `evals/faithfulness`. No dotted prefixes.
 - **Loading is fail-loud.** A prompt that did not make it into an artifact raises
   `PromptError` naming the missing file and listing what is available — it never
   sends an empty system message.

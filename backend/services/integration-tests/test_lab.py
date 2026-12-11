@@ -349,15 +349,33 @@ def test_lab_playground_run(monkeypatch, fake_storage):
 def test_lab_playground_judge(monkeypatch, fake_storage):
     patch_lambda_storage(monkeypatch, handler, fake_storage)
     monkeypatch.setattr(handler.evals_config, "enabled", lambda: True)
+
+    from src.evals.ragas_metrics import Outcome
+
+    # The playground judge is the same RAGAS scorer the evaluation lab uses.
+    monkeypatch.setattr(handler.evals_ragas, "available", lambda: True)
     monkeypatch.setattr(
-        handler.evals_judge,
-        "judge_relevance",
-        lambda q, a: {"answer_relevance": 0.9, "reasoning": "on topic"},
+        handler.evals_ragas,
+        "score_generation",
+        lambda **kwargs: Outcome(
+            scores={"answer_relevance": 0.9, "faithfulness": 1.0}
+        ),
     )
     monkeypatch.setattr(
-        handler.evals_judge,
-        "judge_correctness",
-        lambda q, a, e: {"answer_correctness": 1.0, "reasoning": "match"},
+        handler.evals_ragas,
+        "score_answer_correctness",
+        lambda **kwargs: Outcome(scores={"answer_correctness": 1.0}),
+    )
+    monkeypatch.setattr(
+        handler.evals_ragas,
+        "score_retrieval",
+        lambda **kwargs: Outcome(
+            scores={
+                "context_recall": 1.0,
+                "context_precision": 1.0,
+                "context_f1": 1.0,
+            }
+        ),
     )
     payload = _call(
         "POST",
@@ -366,5 +384,6 @@ def test_lab_playground_judge(monkeypatch, fake_storage):
     )
     assert payload["metrics"]["answer_relevance"]["value"] == 0.9
     assert payload["metrics"]["answer_correctness"]["value"] == 1.0
+    assert payload["errors"] == {}
     # query + answer are required.
     _call("POST", "/v1/lab/playground/judge", {"query": "", "answer": ""}, expect=400)

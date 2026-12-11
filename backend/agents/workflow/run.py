@@ -1,9 +1,11 @@
 """Run one workflow: build the orchestrator and stream normalized frames.
 
 Mirrors ``agentflow.run``: one OTel trace per run, one persisted conversation
-turn, and the same best-effort persistence guarantees. The orchestration itself
-is delegated to Strands (``Graph`` / ``Swarm``); this module only assembles the
-agents, forwards their events and derives the final answer.
+turn, and the same best-effort persistence guarantees.
+
+A graph is delegated to Strands (``Graph``); a swarm is planned and executed by
+:mod:`workflow.swarm`. This module assembles the agents, forwards their events
+and derives the final answer.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from agentflow.hitl import (
     question_from_interrupt,
 )
 from agentflow.identity import resolve_user_id
+from agentflow.models import is_auto_model, resolve_model_id
 from agentflow.observability import flush, run_trace, trace_identity
 from agentflow.traces import build_workflow_trace, persist_trace
 from data.client import now_iso
@@ -30,14 +33,15 @@ from data.repositories import quotas
 from data.repositories import workflows as workflows_repo
 
 from workflow.build import (
-    HOST_NODE_ID,
     HOST_SYNTH_NODE_ID,
     build_workflow,
+    host_model_id,
     prepared_specs,
     workflow_needs_routing,
 )
 from workflow.events import normalize
 from workflow.store import load_workflow
+from workflow.swarm import run_planned_swarm
 
 
 def _stamp(frame: dict[str, Any]) -> dict[str, Any]:
@@ -111,7 +115,8 @@ def _final_answer(
     text_by_node: dict[str, str],
     order: list[str],
 ) -> str:
-    # The host owns the final answer: the swarm host or the graph synthesizer.
+    # The synthesizer owns the final answer in both modes: the graph's synth
+    # node, or the swarm's synthesis pass over the planned steps.
     if text_by_node.get(answer_node_id):
         return text_by_node[answer_node_id].strip()
     if mode == "graph":
@@ -134,7 +139,7 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
     workflow_name = ""
     conversation_id: str | None = None
     mode = "graph"
-    answer_node_id = HOST_NODE_ID
+    answer_node_id = HOST_SYNTH_NODE_ID
     original_input = ""
     started_at = now_iso()
     recorded: list[dict[str, Any]] = []
@@ -159,6 +164,7 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
     sinks: list[str] = []
     managers: list[Any] = []
     memory_on = False
+    answer = ""
 
     try:
         config = load_config()
@@ -178,7 +184,9 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
         workflow_config = workflow.get("config") or {}
         workflow_name = str(workflow.get("name") or "")
         mode = str(workflow_config.get("mode") or "graph")
-        answer_node_id = HOST_SYNTH_NODE_ID if mode == "graph" else HOST_NODE_ID
+        # The host synthesizer owns the final answer in both modes: the graph's
+        # synth node, or the swarm's synthesizer after the planned steps.
+        answer_node_id = HOST_SYNTH_NODE_ID
         conversation_id = _conversation_id(payload, context)
         user_input = _input_text(payload, workflow_config)
         original_input = user_input
@@ -193,10 +201,19 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
 
         counter: dict[str, int] = {"n": 0}
         # Per-run style overrides from the chat composer apply to the host only.
+        host_model_override = str(payload.get("model") or "").strip()
         host_overrides = {
             "answerMode": str(payload.get("answerMode") or "").strip(),
             "reasoning": str(payload.get("reasoning") or "").strip(),
+            "model": host_model_override,
         }
+        # The swarm planner is a model of its own: the composer's per-run pick,
+        # then the workflow's saved choice, then the platform default.
+        planner_model = (
+            str(payload.get("plannerModel") or "").strip()
+            or str((workflow_config.get("input") or {}).get("plannerModel") or "").strip()
+            or config.planner_model
+        )
         # Per-run agent selection from the chat run settings: None means "use the
         # workflow's saved agents".
         requested_agents = payload.get("agentIds")
@@ -211,7 +228,9 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
         # context meter see the real model. Falls back to the default on failure.
         specs = prepared_specs(user_id, workflow_config, agent_ids)
         auto_model: str | None = None
-        if workflow_needs_routing(workflow_config, specs):
+        if workflow_needs_routing(workflow_config, specs) or is_auto_model(
+            host_model_override
+        ):
             try:
                 from agentflow.routing import choose_model
 
@@ -232,17 +251,24 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
                     flush=True,
                 )
 
-        started_event: dict[str, Any] = {
+        # The host model for this run — the same value build_workflow will use,
+        # resolved up front so the run frame can name it before any agent exists.
+        host_model = host_model_id(workflow_config, host_overrides, auto_model)
+
+        started: dict[str, Any] = {
             "type": "run.started",
             "runId": run_id,
             "workflowId": workflow_id,
             "sessionId": conversation_id,
             "mode": mode,
+            # The host model this run actually uses (a concrete composer pick, the
+            # routed model, or the saved host model), so the chat can name it.
+            "model": host_model,
         }
         if auto_model:
-            started_event["model"] = auto_model
-            started_event["auto"] = {"selected": auto_model}
-        yield started_event
+            # The user picked Auto: the chat says so and names the chosen model.
+            started["auto"] = {"selected": host_model}
+        yield started
 
         orchestrator, mode, nodes = build_workflow(
             config,
@@ -262,6 +288,7 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
             managers=managers,
             auto_model=auto_model,
             specs=specs,
+            planner_model=planner_model,
         )
         if not any(node["role"] == "agent" for node in nodes):
             raise ValueError("This workflow has no runnable agents")
@@ -306,71 +333,100 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
             pass
 
         # Recover a workflow left paused at a host question when a new message
-        # arrives instead of an answer.
-        if not resume_responses:
+        # arrives instead of an answer. A swarm run is planned and executed in
+        # one pass (no paused host), so only a graph can be recovered.
+        if mode != "swarm" and not resume_responses:
             recovered = pending_interrupt_responses(orchestrator, user_input)
             if recovered:
                 resume_responses = recovered
 
-        seen_questions: set[str] = set()
-        async for raw in orchestrator.stream_async(resume_responses or user_input):
-            for frame in normalize(raw, node_meta):
-                ftype = frame.get("type")
-                if ftype == "question":
-                    question_id = str(frame.get("questionId") or "")
-                    if question_id and question_id in seen_questions:
-                        continue
-                    if question_id:
-                        seen_questions.add(question_id)
-                    awaiting_input = True
-                    status = "awaiting_input"
-                    recorded.append(_stamp(frame))
+        async def frames() -> AsyncIterator[dict[str, Any]]:
+            """The run's frames: the planned swarm, or Strands' graph events."""
+            nonlocal result_usage
+            if mode == "swarm":
+                async for frame in run_planned_swarm(
+                    orchestrator,
+                    question=original_input,
+                    host_prompt=str(
+                        (workflow_config.get("input") or {}).get("prompt") or ""
+                    ),
+                    planner_enabled=config.planner_enabled,
+                    planner_model=resolve_model_id(planner_model),
+                    usage=result_usage,
+                    node_meta=node_meta,
+                ):
                     yield frame
+                return
+            async for raw in orchestrator.stream_async(resume_responses or user_input):
+                if isinstance(raw, dict) and raw.get("type") == "multiagent_result":
+                    result = raw.get("result")
+                    result_usage = (
+                        accumulated_usage(getattr(result, "accumulated_usage", None))
+                        or result_usage
+                    )
+                    # A node (the host) paused for the user's answer: surface the
+                    # question(s) so the client can resume the same workflow.
+                    for interrupt in getattr(result, "interrupts", None) or []:
+                        question = question_from_interrupt(interrupt)
+                        if question:
+                            yield {"type": "question", **question}
                     continue
-                if ftype in ("node.started", "node.completed"):
-                    # Stamp the frame at emit time so a replayed transcript keeps
-                    # accurate per-node durations instead of all ~0ms.
-                    frame["at"] = int(time.time() * 1000)
-                if ftype == "node.stream":
-                    inner = frame.get("event") or {}
-                    if inner.get("type") == "text":
-                        node_id = str(frame.get("nodeId") or "")
-                        text_by_node[node_id] = text_by_node.get(node_id, "") + str(
-                            inner.get("data") or ""
-                        )
-                        # An intermediate agent's text is input for the host, not
-                        # output for the user: never stream it. Only the final
-                        # answer host streams, so the answer types out live.
-                        if node_id != answer_node_id:
-                            continue
-                elif ftype == "node.completed":
-                    node_id = str(frame.get("nodeId") or "")
-                    if node_id not in order:
-                        order.append(node_id)
+                for frame in normalize(raw, node_meta):
+                    yield frame
+
+        seen_questions: set[str] = set()
+        async for frame in frames():
+            ftype = frame.get("type")
+            if ftype == "question":
+                question_id = str(frame.get("questionId") or "")
+                if question_id and question_id in seen_questions:
+                    continue
+                if question_id:
+                    seen_questions.add(question_id)
+                awaiting_input = True
+                status = "awaiting_input"
                 recorded.append(_stamp(frame))
                 yield frame
-
-            if isinstance(raw, dict) and raw.get("type") == "multiagent_result":
-                result = raw.get("result")
-                result_usage = accumulated_usage(
-                    getattr(result, "accumulated_usage", None)
-                ) or result_usage
-                # A node (the host) paused for the user's answer: surface the
-                # question(s) so the client can resume the same workflow.
-                for interrupt in getattr(result, "interrupts", None) or []:
-                    question = question_from_interrupt(interrupt)
-                    if not question:
+                continue
+            if ftype in (
+                "node.started",
+                "node.completed",
+                "node.handoff",
+                "node.skipped",
+                "plan",
+            ):
+                # Stamp the frame at emit time so a replayed transcript keeps
+                # accurate per-node durations and handoff order instead of
+                # collapsing to all-zero / all-now.
+                frame["at"] = int(time.time() * 1000)
+            if ftype == "node.stream":
+                inner = frame.get("event") or {}
+                node_id = str(frame.get("nodeId") or "")
+                if inner.get("type") == "text":
+                    text_by_node[node_id] = text_by_node.get(node_id, "") + str(
+                        inner.get("data") or ""
+                    )
+                    # An intermediate agent's text is input for the host, not
+                    # output for the user: never stream it. Only the final
+                    # answer host streams, so the answer types out live.
+                    if node_id != answer_node_id:
                         continue
-                    question_id = str(question.get("questionId") or "")
-                    if question_id and question_id in seen_questions:
-                        continue
-                    if question_id:
-                        seen_questions.add(question_id)
-                    frame = {"type": "question", **question}
-                    awaiting_input = True
-                    status = "awaiting_input"
-                    recorded.append(_stamp(frame))
-                    yield frame
+                elif inner.get("type") == "tool.start" and node_id == answer_node_id:
+                    # Text written before a tool call is narration ("I'll
+                    # check your resume…"), not the answer. The answer is what
+                    # the host writes after its last tool call.
+                    text_by_node[node_id] = ""
+            elif ftype == "node.completed":
+                node_id = str(frame.get("nodeId") or "")
+                if node_id not in order:
+                    order.append(node_id)
+            elif ftype == "node.handoff":
+                # What the answer node wrote around its handoff tool call
+                # ("handing off to…") is a transition, not the answer.
+                if answer_node_id in (frame.get("from") or []):
+                    text_by_node[answer_node_id] = ""
+            recorded.append(_stamp(frame))
+            yield frame
 
         answer = _final_answer(mode, answer_node_id, sinks, text_by_node, order)
         if observation is not None:
@@ -446,7 +502,9 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
                         question=original_input,
                         answer=_final_answer(
                             mode, answer_node_id, sinks, text_by_node, order
-                        ),
+                        )
+                        if not answer
+                        else answer,
                         status=status,
                         started_at=started_at,
                         ended_at=now_iso(),
@@ -465,7 +523,9 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
                 and workflow_id
                 and conversation_id is not None
             ):
-                answer = _final_answer(mode, answer_node_id, sinks, text_by_node, order)
+                answer = answer or _final_answer(
+                    mode, answer_node_id, sinks, text_by_node, order
+                )
                 persist_turn(
                     config,
                     user_id,
@@ -473,6 +533,8 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
                     {
                         "runId": run_id,
                         "question": original_input,
+                        "model": host_model,
+                        "auto": bool(auto_model),
                         "agentId": workflow_id,
                         "agentName": workflow_name,
                         "targetType": "workflow",

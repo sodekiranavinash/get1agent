@@ -25,8 +25,8 @@ export type WorkflowRunNodeMeta = {
   /** The synthesized host agent(s) vs a saved agent. */
   role?: 'host' | 'agent'
   /**
-   * Host stage: the swarm entry host, the graph dispatcher, or the graph
-   * synthesizer (which produces the final answer).
+   * Host stage: the swarm/graph dispatcher (plans the work), or the synthesizer
+   * (which produces the final answer). `host` is legacy for old transcripts.
    */
   stage?: 'host' | 'dispatch' | 'synthesis'
 }
@@ -39,7 +39,7 @@ export type WorkflowNodeRun = {
   model?: string
   role?: 'host' | 'agent'
   stage?: 'host' | 'dispatch' | 'synthesis'
-  status: 'pending' | 'running' | 'done' | 'error'
+  status: 'pending' | 'running' | 'done' | 'error' | 'skipped'
   /** The node's streamed final text. */
   output: string
   tools: WorkflowToolCall[]
@@ -58,7 +58,26 @@ export type WorkflowToolCall = {
   sources?: WorkflowSource[]
 }
 
+/**
+ * A planned-swarm step is a transition into the target node, never a tool step
+ * on the sender. Legacy transcripts (the retired `handoff_to_agent` swarm) put
+ * that tool call on the wire, so it is still filtered out here.
+ */
+export function isHandoffTool(name: string): boolean {
+  return /^handoff(_to_agent)?$/i.test(name)
+}
+
 export type WorkflowSource = AgentSource & { id: string }
+
+/**
+ * One planned step of a swarm run: the teammate, and the task it was given.
+ * The plan is decided before execution, so it is also the order the run took.
+ */
+export type WorkflowPlanStep = {
+  nodeId: string
+  agentName: string
+  task: string
+}
 
 export type WorkflowHandoff = {
   id: string
@@ -73,6 +92,14 @@ export type WorkflowRunFields = {
   mode: WorkflowMode
   status: 'streaming' | 'done' | 'error' | 'stopped' | 'awaiting_input'
   nodes: WorkflowNodeRun[]
+  /** The swarm's planned steps, in execution order. */
+  plan?: WorkflowPlanStep[]
+  /** The model that produced the plan (swarm only). */
+  planModel?: string
+  /** The host model that coordinated the run and wrote the answer. */
+  model?: string
+  /** True when the run was routed: the user picked Auto, not this model. */
+  auto?: boolean
   handoffs: WorkflowHandoff[]
   answer: string
   error?: string
@@ -87,15 +114,27 @@ export type WorkflowRunFields = {
 }
 
 export type WorkflowRunEvent =
-  | { type: 'run.started'; runId: string; workflowId: string; sessionId: string; mode: WorkflowMode }
+  | {
+      type: 'run.started'
+      runId: string
+      workflowId: string
+      sessionId: string
+      mode: WorkflowMode
+      /** The host model this run actually uses (routed, picked, or saved). */
+      model?: string
+      /** Present when the run was routed: the user picked Auto. */
+      auto?: { selected: string } | null
+    }
   | {
       type: 'workflow'
       mode: WorkflowMode
       nodes: WorkflowRunNodeMeta[]
     }
   | { type: 'node.started'; nodeId: string; nodeName?: string; agentName?: string; at?: number }
-  | { type: 'node.handoff'; from: string[]; to: string[]; message?: string }
+  | { type: 'node.handoff'; from: string[]; to: string[]; message?: string; at?: number }
   | { type: 'node.completed'; nodeId: string; status: string; usage?: AgentUsage; at?: number }
+  | { type: 'plan'; steps: WorkflowPlanStep[]; model?: string | null; at?: number }
+  | { type: 'node.skipped'; nodeId: string; at?: number }
   | { type: 'node.stream'; nodeId: string; event: AgentRunEvent }
   | { type: 'trace'; traceId?: string | null; traceUrl?: string | null }
   | {
@@ -120,6 +159,10 @@ type WorkflowRunParams = {
   answerMode?: string
   /** Host reasoning-effort override (low | medium | high). */
   reasoning?: string
+  /** Host model override for this run (`auto` routes automatically). */
+  model?: string
+  /** Swarm planner model override for this run (empty = the saved default). */
+  plannerModel?: string
   /** Per-run agent selection (order preserved); omitted = the saved agents. */
   agentIds?: string[]
   /** Chat-only human-in-the-loop (see `RunParams.humanInLoop`). */
@@ -143,6 +186,8 @@ export async function runWorkflowStream(params: WorkflowRunParams): Promise<void
       conversationId: params.conversationId,
       ...(params.answerMode ? { answerMode: params.answerMode } : {}),
       ...(params.reasoning ? { reasoning: params.reasoning } : {}),
+      ...(params.model ? { model: params.model } : {}),
+      ...(params.plannerModel ? { plannerModel: params.plannerModel } : {}),
       ...(params.agentIds ? { agentIds: params.agentIds } : {}),
       ...(params.humanInLoop !== undefined ? { humanInLoop: params.humanInLoop } : {}),
       ...(params.interruptResponses ? { interruptResponses: params.interruptResponses } : {}),

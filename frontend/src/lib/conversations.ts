@@ -39,6 +39,8 @@ export type StoredTurn = {
   runId: string
   question: string
   model?: string
+  /** True when the run was routed (the user picked Auto, not this model). */
+  auto?: boolean
   agentId?: string
   agentName?: string
   targetType?: 'agent' | 'workflow'
@@ -108,6 +110,7 @@ export function turnFromStored(
       plan: null,
       planning: false,
       skills: [],
+      memory: [],
       status: workflow.status,
       error: workflow.error,
       usage: workflow.usage,
@@ -117,7 +120,8 @@ export function turnFromStored(
       outputFormat,
       agentId: stored.agentId ?? '',
       agentName: stored.agentName ?? '',
-      model: stored.model ?? '',
+      model: workflow.model ?? stored.model ?? '',
+      auto: workflow.auto ?? stored.auto,
       at: stored.startedAt ?? new Date().toISOString(),
       startedAt,
       endedAt,
@@ -134,6 +138,7 @@ export function turnFromStored(
     agentId: stored.agentId ?? '',
     agentName: stored.agentName ?? '',
     model: stored.model ?? '',
+    auto: stored.auto,
     at: stored.startedAt ?? new Date().toISOString(),
     ...createRunFields(startedAt),
   }

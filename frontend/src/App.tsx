@@ -68,6 +68,21 @@ const EvaluationsPage = lazy(() =>
     default: m.EvaluationsPage,
   })),
 )
+const AgentTestsPage = lazy(() =>
+  import('./pages/AgentTestsPage').then((m) => ({
+    default: m.AgentTestsPage,
+  })),
+)
+const AbTestingPage = lazy(() =>
+  import('./pages/AbTestingPage').then((m) => ({
+    default: m.AbTestingPage,
+  })),
+)
+const ComparePage = lazy(() =>
+  import('./pages/ComparePage').then((m) => ({
+    default: m.ComparePage,
+  })),
+)
 const MetricsPage = lazy(() =>
   import('./pages/MetricsPage').then((m) => ({ default: m.MetricsPage })),
 )
@@ -188,6 +203,9 @@ function PrefetchRoutes() {
       void import('./pages/ExperimentsPage')
       void import('./pages/PlaygroundPage')
       void import('./pages/EvaluationsPage')
+      void import('./pages/AgentTestsPage')
+      void import('./pages/AbTestingPage')
+      void import('./pages/ComparePage')
       void import('./pages/MetricsPage')
       void import('./pages/KnowledgeBasesPage')
       void import('./pages/AgentSkillsPage')
@@ -272,6 +290,9 @@ function App() {
             <Route path="/mcp-builder" element={<ExperimentsPage />} />
             <Route path="/playground" element={<PlaygroundPage />} />
             <Route path="/evaluations" element={<EvaluationsPage />} />
+            <Route path="/agent-tests" element={<AgentTestsPage />} />
+            <Route path="/ab-testing" element={<AbTestingPage />} />
+            <Route path="/compare" element={<ComparePage />} />
             <Route path="/metrics" element={<MetricsPage />} />
             <Route path="/knowledge-bases" element={<KnowledgeBasesPage />} />
             <Route path="/agent-skills" element={<AgentSkillsPage />} />

@@ -329,6 +329,7 @@ export function AgentEventsPanel({
                   plan={run.plan}
                   planning={run.planning}
                   skills={run.skills}
+                  memory={run.memory}
                   attachments={run.attachments}
                   status={run.status}
                   startedAt={run.startedAt}

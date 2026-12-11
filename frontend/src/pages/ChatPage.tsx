@@ -10,8 +10,8 @@ import { ChatMessage } from '../components/chat/ChatMessage'
 import { ConversationRail } from '../components/chat/ConversationRail'
 import { ConversationSidebar } from '../components/chat/ConversationSidebar'
 import {
+  AUTO_AGENT_MODEL,
   agentModelContextWindow,
-  resolveAgentModel,
   resolveAnswerMode,
   useAgents,
   type AgentAnswerMode,
@@ -153,6 +153,8 @@ export function ChatPage() {
         name: workflow.name,
         kind: 'workflow' as const,
         agentIds: workflow.agentIds,
+        mode: workflow.mode,
+        plannerModel: workflow.plannerModel ?? '',
       })),
     ],
     [agents, workflows],
@@ -160,12 +162,15 @@ export function ChatPage() {
 
   const [targetOverride, setTargetOverride] = useState<string | null>(null)
   const [modelOverride, setModelOverride] = useState<string | null>(null)
+  /** Swarm planner model for this chat (the workflow's saved default until changed). */
+  const [plannerOverride, setPlannerOverride] = useState<string | null>(null)
   const [answerModeOverride, setAnswerModeOverride] = useState<AgentAnswerMode | null>(null)
   const [reasoningOverride, setReasoningOverride] = useState<AgentReasoning | null>(null)
   const [runOverrides, setRunOverrides] = useState<RunResourceOverrides | null>(null)
   const [workflowAgentOverride, setWorkflowAgentOverride] = useState<string[] | null>(null)
-  // Human-in-the-loop: off (default) the agent asks when unsure; on it assumes.
-  const [autoApprove, setAutoApprove] = useState(false)
+  // Human-in-the-loop: on (default) the agent assumes the best option and says so;
+  // switching it off lets the agent ask the user when it is unsure.
+  const [autoApprove, setAutoApprove] = useState(true)
   const [input, setInput] = useState('')
   const [turns, setTurns] = useState<ChatTurn[]>([])
   const [running, setRunning] = useState(false)
@@ -208,14 +213,24 @@ export function ChatPage() {
     [workflows, targetId],
   )
   const isWorkflow = selectedTarget?.kind === 'workflow'
-  // An agent saved on a Vault provider defaults to that provider; the composer
-  // can still switch to a platform model (which clears the provider).
+  // Auto is the default for every chat run — the runtime picks the model per
+  // question. Only an agent bound to a Vault provider defaults to that provider,
+  // because routing never applies to third-party models. The composer can still
+  // pin a specific model for a single run.
   const defaultModel = selectedAgent?.providerSecretId
-    ? encodeVaultModel(selectedAgent.providerSecretId, resolveAgentModel(selectedAgent.model))
-    : resolveAgentModel(selectedAgent?.model)
+    ? encodeVaultModel(
+        selectedAgent.providerSecretId,
+        selectedAgent.model && selectedAgent.model !== AUTO_AGENT_MODEL
+          ? selectedAgent.model
+          : '',
+      )
+    : AUTO_AGENT_MODEL
   const model = modelOverride ?? defaultModel
   const answerMode = answerModeOverride ?? resolveAnswerMode(selectedAgent?.answerMode)
   const reasoning = reasoningOverride ?? selectedAgent?.reasoning ?? 'low'
+  // A swarm's planner is its own model: the workflow's saved choice, then the
+  // composer's per-run pick. Empty means the platform planner model.
+  const plannerModel = plannerOverride ?? selectedWorkflow?.plannerModel ?? ''
 
   // The demo replays its own scripted runs, so the run URL need not be set.
   const configured = demo || agentRunConfigured()
@@ -292,6 +307,9 @@ export function ChatPage() {
           traceUrl: workflow.traceUrl,
           traceId: workflow.traceId,
           runId: workflow.runId ?? current.runId,
+          // The host model the run resolved (an Auto run names the chosen one).
+          model: workflow.model ?? current.model,
+          auto: workflow.auto ?? current.auto,
         }
       }),
     [patchTurn],
@@ -301,6 +319,7 @@ export function ChatPage() {
     (id: string) => {
       setTargetOverride(id)
       setModelOverride(null)
+      setPlannerOverride(null)
       setAnswerModeOverride(null)
       setReasoningOverride(null)
       setRunOverrides(null)
@@ -327,6 +346,7 @@ export function ChatPage() {
     setTurns([])
     setTargetOverride(null)
     setModelOverride(null)
+    setPlannerOverride(null)
     setAnswerModeOverride(null)
     setReasoningOverride(null)
     setRunOverrides(null)
@@ -421,6 +441,7 @@ export function ChatPage() {
               plan: null,
               planning: false,
               skills: [],
+              memory: [],
               status: 'streaming' as const,
               startedAt: Date.now(),
             }
@@ -465,6 +486,10 @@ export function ChatPage() {
               input: question,
               answerMode,
               reasoning,
+              // A workflow host is a platform model only (Vault secrets are for
+              // single agents), so a stale Vault pick falls back to Auto.
+              model: decodeVaultModel(model) ? AUTO_AGENT_MODEL : model,
+              plannerModel: plannerModel || undefined,
               agentIds: workflowAgentOverride ?? undefined,
               humanInLoop: !autoApprove,
               conversationId: String(activeConversationId),
@@ -488,9 +513,11 @@ export function ChatPage() {
               onEvent: (event) =>
                 patch((current) => {
                   const next = reduceRunEvent(current, event)
-                  // "Auto": show the model the runtime chose for this run.
+                  // "Auto": record the model the runtime chose, and keep the fact
+                  // that the user asked for Auto (so the run header never reads
+                  // as if a model had been picked by hand).
                   return event.type === 'run.started' && event.model
-                    ? { ...next, model: event.model }
+                    ? { ...next, model: event.model, auto: Boolean(event.auto) }
                     : next
                 }),
             })
@@ -760,7 +787,7 @@ export function ChatPage() {
                   <Spinner label="Loading…" />
                 </div>
               ) : (
-                <div className="mx-auto w-full max-w-3xl px-4 py-6 lg:px-6">
+                <div className="mx-auto w-full max-w-4xl px-4 py-6 lg:px-6">
                   {turns.length === 0 ? (
                     <ChatWelcome
                       name={welcomeName}
@@ -792,7 +819,7 @@ export function ChatPage() {
 
           {targets.length === 0 && !agentsQuery.isPending && !workflowsQuery.isPending ? (
             <div className="shrink-0 border-t border-border/60 bg-canvas px-4 py-4 lg:px-6">
-              <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 px-4 py-3">
+              <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 px-4 py-3">
                 <p className="text-[12.5px] text-muted">
                   You don't have any agents yet. Build one to start chatting.
                 </p>
@@ -808,6 +835,8 @@ export function ChatPage() {
               onTargetChange={handleTargetChange}
               model={model}
               onModelChange={setModelOverride}
+              plannerModel={plannerModel}
+              onPlannerModelChange={setPlannerOverride}
               providerSecrets={providerSecrets}
               answerMode={answerMode}
               onAnswerModeChange={setAnswerModeOverride}

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
+  Brain,
   Braces,
   Check,
   ChevronRight,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react'
 import type {
   AgentAttachmentRef,
+  AgentMemoryRef,
   AgentSkillRef,
   AgentToolCache,
   AgentToolGraph,
@@ -438,6 +440,7 @@ export function RunTimeline({
   plan,
   planning,
   skills = [],
+  memory = [],
   attachments = [],
   status,
   startedAt,
@@ -450,6 +453,8 @@ export function RunTimeline({
   planning: boolean
   /** Skills folded into the system prompt for this run (not tools). */
   skills?: AgentSkillRef[]
+  /** Long-term memory records injected into this run's model calls. */
+  memory?: AgentMemoryRef[]
   /** Storage files attached to this run. */
   attachments?: AgentAttachmentRef[]
   status: ChatTurnStatus
@@ -470,7 +475,14 @@ export function RunTimeline({
   const open =
     override ?? ((status === 'streaming' && !answer) || status === 'awaiting_input')
 
-  if (!plan && !planning && skills.length === 0 && attachments.length === 0) return null
+  if (
+    !plan &&
+    !planning &&
+    skills.length === 0 &&
+    memory.length === 0 &&
+    attachments.length === 0
+  )
+    return null
 
   const subQueries = (plan?.subQueries ?? [])
     .map((subQuery) => ({ ...subQuery, todos: subQuery.todos.filter(involvesToolCall) }))
@@ -504,6 +516,15 @@ export function RunTimeline({
             {skills.length} {skills.length === 1 ? 'skill' : 'skills'}
           </span>
         ) : null}
+        {memory.length > 0 ? (
+          <span
+            className="inline-flex items-center gap-1 rounded-full bg-raised px-1.5 py-0.5 text-[10px] font-semibold text-muted"
+            title="Long-term memory injected into this run's model calls"
+          >
+            <Brain className="size-2.5" />
+            {memory.length} {memory.length === 1 ? 'memory' : 'memories'}
+          </span>
+        ) : null}
         <span className="ml-auto flex items-center gap-2 text-[10.5px] text-subtle">
           {duration ? <span className="tabular-nums">{duration}</span> : null}
           {tokens ? <span className="tabular-nums">{tokens}</span> : null}
@@ -511,9 +532,33 @@ export function RunTimeline({
         <Chevron open={open} />
       </button>
 
-      {subQueries.length > 0 || skills.length > 0 || attachments.length > 0 ? (
+      {subQueries.length > 0 ||
+      skills.length > 0 ||
+      memory.length > 0 ||
+      attachments.length > 0 ? (
         <Collapse open={open}>
           <div className="space-y-2 border-t border-border/70 bg-canvas/30 p-2.5">
+            {memory.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/70 bg-surface/60 px-2.5 py-2">
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold tracking-[0.1em] text-subtle uppercase">
+                  <Brain className="size-3" />
+                  Memory
+                </span>
+                {memory.map((entry, index) => (
+                  <span
+                    key={`${index}-${entry.text.slice(0, 24)}`}
+                    title={
+                      entry.score != null
+                        ? `${Math.round(entry.score * 100)}% match · ${entry.text}`
+                        : entry.text
+                    }
+                    className="max-w-[22rem] truncate rounded-full border border-border bg-raised px-2 py-0.5 text-[10.5px] text-muted"
+                  >
+                    {entry.text}
+                  </span>
+                ))}
+              </div>
+            ) : null}
             {skills.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/70 bg-surface/60 px-2.5 py-2">
                 <span className="inline-flex items-center gap-1 text-[10px] font-semibold tracking-[0.1em] text-subtle uppercase">

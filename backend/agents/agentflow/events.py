@@ -148,6 +148,10 @@ def _extract_sources(text: str) -> list[dict[str, Any]]:
                 continue
             highlights = item.get("highlights")
             snippet = highlights[0] if isinstance(highlights, list) and highlights else None
+            # The AgentCore connector returns `publishedAt`; older providers
+            # returned `publishedDate`. The client shows it on the source card,
+            # and it is what the date filter narrows on.
+            published = item.get("publishedAt") or item.get("publishedDate")
             sources.append(
                 {
                     "kind": "web",
@@ -156,7 +160,8 @@ def _extract_sources(text: str) -> list[dict[str, Any]]:
                     "url": item.get("url"),
                     "favicon": item.get("favicon"),
                     "image": item.get("image"),
-                    "subtitle": item.get("author") or item.get("publishedDate") or "",
+                    "publishedAt": published or None,
+                    "subtitle": item.get("author") or published or "",
                     "snippet": snippet,
                 }
             )

@@ -299,6 +299,31 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(event[0]["sources"][0]["kind"], "web")
         self.assertEqual(event[0]["sources"][0]["url"], "https://example.com")
 
+    def test_tool_result_keeps_the_web_publication_date(self) -> None:
+        payload = {
+            "results": [
+                {
+                    "title": "Creditsafe",
+                    "url": "https://example.com",
+                    "publishedAt": "2026-11-09T00:00:00Z",
+                }
+            ]
+        }
+        event = events.normalize_many(
+            {
+                "type": "tool_result",
+                "tool_result": {
+                    "toolUseId": "t1",
+                    "status": "success",
+                    "content": [{"text": __import__("json").dumps(payload)}],
+                },
+            }
+        )
+        source = event[0]["sources"][0]
+        self.assertEqual(source["publishedAt"], "2026-11-09T00:00:00Z")
+        # The card's subtitle falls back to the date when there is no author.
+        self.assertEqual(source["subtitle"], "2026-11-09T00:00:00Z")
+
     def test_normalize_many_single(self) -> None:
         self.assertEqual(events.normalize_many({"data": "hi"}), [{"type": "text", "data": "hi"}])
 

@@ -298,7 +298,9 @@ All AI Assistant keys are AI Assistant-specific. Nothing here collides with the 
 | AI Assistant feedback | `USER#<userId>` | `AIFEEDBACK#<runId>` | — |
 | AI Assistant trace index | `USER#<userId>` | `AITRACE#<traceId>` | GSI2 `byUser`; TTL 90 d |
 | AI Assistant trace tree | S3 `traces/<userId>/<traceId>.json` | — | — |
-| AI Assistant evaluation run | `USER#<userId>` | `AIEVAL#<runId>` | GSI2 `byUser` |
+| AI Assistant evaluation run | `USER#<userId>` | `AIEVAL#<runId>` | GSI2 `byUser`; runs are `platform`-scoped |
+| AI Assistant evaluation case | `USER#<userId>` | `AIEVAL#<runId>#CASE#<caseId>` | — (metrics + checks; artifact in S3) |
+| AI Assistant eval case artifact | S3 `evals/ai-assistant/<runId>/<caseId>.json` | — | — |
 | Guest rate window | `RATE#ai-assistant` | `W#<window>` | TTL |
 | AI Assistant settings (admin) | `PLATFORM#SETTINGS` | `#AI_ASSISTANT` | — |
 | Platform knowledge KB | `USER#platform` | `KB#platform-docs` | `byId` |
@@ -341,10 +343,16 @@ from `/admin/ai-assistant`.
   the admin table, together with the question and sources that produced it.
 - **Evaluations** run the committed AI Assistant question set — answerable, deep-link,
   refusal, boundary, unknown-topic and multi-turn cases — through the platform's
-  existing evaluation worker, judged by a model that is never the model under
-  test. Metrics: correctness, groundedness, citation precision, retrieval
-  `hit@1`/`hit@3`, link validity, classifier precision/recall, hallucination rate
-  on unknown topics, and cost per answer.
+  **real turn engine** (one internal `eval-turn` invoke per case) and score it
+  with the **RAGAS framework** in the evaluation worker (user-api): faithfulness,
+  answer relevance and context precision without a reference, plus
+  answer correctness when a case carries one. Deterministic **precision, recall
+  and F1** run beside the RAGAS scores with no model call — retrieval against the
+  page a correct answer belongs to, the answer against an expected answer — and
+  the assistant's own contract is checked in code: did it cite the expected page,
+  carry the documented facts, and refuse what it must refuse. The run reports
+  `retrieval_precision/recall/f1`, `answer_precision/recall/f1`,
+  `route_accuracy`, `fact_coverage`, `refusal_accuracy` and `pass_rate`.
 
 ---
 
@@ -355,10 +363,10 @@ from `/admin/ai-assistant`.
 | Card | Controls |
 |---|---|
 | Status | Master kill switch, guest toggle, current live config |
-| Models | Answer, classifier, escalation and judge model pickers with the measured latency of each; reset to defaults |
+| Models | Answer, classifier, escalation and **RAGAS judge** model pickers with the measured latency of each; reset to defaults |
 | Limits | Guest and signed-in window caps, agent-step cap, input cap — applied at runtime |
 | Feedback | The feedback table (question, answer, sources, verdict, model, latency, cost) with filters and export |
-| Evaluations | Run the AI Assistant set, run history, per-metric trends, per-case judge reasoning |
+| Evaluations | Run the AI Assistant set (RAGAS + code checks), run history, per-case metrics, the answer and the passages it used |
 | Traces | Latest runs, latency and cost distributions, full trace drill-down |
 | Knowledge | Corpus documents, last ingest time, per-document status, **Re-ingest** |
 

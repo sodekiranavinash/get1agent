@@ -118,18 +118,22 @@ class BuildSystemPromptTests(unittest.TestCase):
         self.assertIn("USER MEMORY (long-term)", prompt)
         self.assertNotIn("add_memory", prompt)
 
-    def test_a_memory_answer_carries_no_citation_marker(self) -> None:
-        # Memory has no source index, but GROUNDING insists every factual
-        # sentence carry one — so the model invented a literal `[memory]` tag.
-        # Each instruction carries only the short clause it needs: the citation
-        # rule says a memory fact is uncited, the memory rule names the tag to
-        # avoid.
+    def test_memory_is_context_not_evidence(self) -> None:
+        # Memory used to be an escape hatch: GROUNDING said "unless the <memory>
+        # block answers it, in which case answer from that block". A weak routed
+        # model read that as permission and answered a salary question with a
+        # stored dog name, favourite colours and a fabricated citation. Memory now
+        # answers only questions about the user; it never stands in for a tool
+        # result, and it is never cited.
         grounded = prompts.build_system_prompt({"prompt": "p"}, [])
-        self.assertIn("has no index, so leave it uncited and add no tag", grounded)
-        self.assertIn("answer from that block", grounded)
+        self.assertIn("The `<memory>` block is the user's own context, not evidence", grounded)
+        self.assertIn("rather than answering from training knowledge or from `<memory>`", grounded)
+        self.assertIn("never write `[memory]`, `[user_memory]`", grounded)
+        self.assertNotIn("unless the `<memory>` block answers it", grounded)
 
         with_memory = prompts.build_system_prompt({"prompt": "p"}, [], memory_enabled=True)
-        self.assertIn("add no `[n]` or `[memory]` tag for it", with_memory)
+        self.assertIn("It is not evidence for anything else", with_memory)
+        self.assertIn("add no `[n]`, `[memory]` or `[user_memory]` tag for it", with_memory)
 
     def test_memory_save_instruction_names_the_add_tool(self) -> None:
         prompt = prompts.build_system_prompt(

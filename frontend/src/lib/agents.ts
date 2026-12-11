@@ -324,7 +324,12 @@ export function agentAnswerModeLabel(mode?: string | null): string {
 
 export const AGENT_OUTPUT_FORMATS: AgentOutputFormat[] = ['markdown', 'text', 'json']
 
-export const DEFAULT_AGENT_MODEL = AGENT_MODELS[0].id
+/**
+ * Auto is the platform default: the runtime picks the model per question, so a
+ * routine ask stays on a cheap model and reasoning/coding escalates. A specific
+ * model id is an explicit opt-in, never the fallback.
+ */
+export const DEFAULT_AGENT_MODEL = AUTO_AGENT_MODEL
 
 /** Map a saved (possibly legacy) model id onto a supported one. */
 export function resolveAgentModel(model?: string | null): string {

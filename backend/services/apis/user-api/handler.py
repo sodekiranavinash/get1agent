@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from core.auth import AuthError, require_user
 
 from data.repositories import agents as agents_repo
+from data.repositories import ai_assistant as ai_assistant_repo
 from data.repositories import consent as consent_repo
 from data.repositories import conversations as conversations_repo
 from data.repositories import custom_tools as custom_tools_repo
@@ -91,11 +92,12 @@ from src.custom_tools import (
     validate_server_name,
     validate_tool_name,
 )
+from src.evals import ai_assistant_eval as avi_eval
 from src.evals import config as evals_config
-from src.evals import judge as evals_judge
-from src.evals import store as lab_store
 from src.evals import playground as evals_playground
+from src.evals import ragas_metrics as evals_ragas
 from src.evals import runner as evals_runner
+from src.evals import store as lab_store
 from src.vault import (
     TestError as VaultTestError,
     get_provider as get_vault_provider,
@@ -1639,11 +1641,35 @@ def _run_async_job(event: dict[str, Any]) -> dict[str, Any]:
             return _run_playground_generate_job(event)
         if action == "evals.run":
             return _run_evals_job(event)
+        if action == "ai-assistant.eval":
+            return _run_ai_assistant_eval_job(event)
         raise ValueError(f"Unknown background action: {action}")
     except Exception as exc:  # noqa: BLE001
         print(f"user-api background job failed: {exc!r}", file=sys.stderr)
         traceback.print_exc()
         return {"ok": False, "error": "background job failed"}
+
+
+def _run_ai_assistant_eval_job(job: dict[str, Any]) -> dict[str, Any]:
+    """Background worker: run one AI Assistant eval batch (RAGAS-scored)."""
+    owner = str(job.get("userId") or evals_config.ai_assistant_owner())
+    run_id = str(job.get("runId") or "")
+    try:
+        return avi_eval.run_evaluation(job)
+    except Exception as exc:  # noqa: BLE001 - never leave a stuck run
+        print(f"ai-assistant eval failed: {exc!r}", file=sys.stderr)
+        traceback.print_exc()
+        try:
+            ai_assistant_repo.update_eval_run(
+                owner,
+                run_id,
+                status=avi_eval.RUN_FAILED,
+                error=str(exc)[:500],
+                completedAt=now_iso(),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        return {"ok": False, "error": "ai-assistant evaluation failed"}
 
 
 def _handle_custom_tools_test(claims: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
@@ -4103,6 +4129,9 @@ def _serialize_workflow(
         "agentCount": int(item.get("agentCount") or len(agent_ids)),
         "agentIds": agent_ids,
         "nodeCount": len(nodes),
+        # The swarm planner model the chat composer seeds its picker from
+        # (empty = the platform planner model).
+        "plannerModel": str((config.get("input") or {}).get("plannerModel") or ""),
         "schedule": config.get("schedule"),
         "verifiedAt": item.get("verifiedAt"),
         "lastRunAt": item.get("lastRunAt"),
@@ -4225,6 +4254,10 @@ def _validated_workflow_node_data(kind: str, value: Any) -> dict[str, Any]:
             "model": _validated_model(
                 data.get("model"), PLATFORM_AGENT_MODELS, "host model", SUPPORTED_AGENT_MODELS[0]
             ),
+            # A swarm's planner model: empty means the platform planner model.
+            "plannerModel": _validated_model(
+                data.get("plannerModel"), PLATFORM_AGENT_MODELS, "planner model", ""
+            ),
             "guardrail": _validated_guardrail(data.get("guardrail")),
         }
     if kind == "schedule":
@@ -4346,6 +4379,7 @@ def _validated_workflow_config(value: Any) -> dict[str, Any]:
             "query": str(input_data.get("query") or ""),
             "prompt": str(input_data.get("prompt") or ""),
             "model": str(input_data.get("model") or SUPPORTED_AGENT_MODELS[0]),
+            "plannerModel": str(input_data.get("plannerModel") or ""),
         },
         "output": {
             "format": str(output_data.get("format") or "markdown"),
@@ -5057,6 +5091,40 @@ def _eval_expected_sources(body: dict[str, Any]) -> list[dict[str, Any]]:
     return sources
 
 
+def _eval_expected_tool_calls(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """Expected tool calls for an agent test: name, optional args and result."""
+    metadata = body.get("metadata")
+    raw = body.get("expectedToolCalls")
+    if raw is None and isinstance(metadata, dict):
+        raw = metadata.get("expectedToolCalls")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ApiError(400, "expectedToolCalls must be a list")
+    calls: list[dict[str, Any]] = []
+    for entry in raw[: evals_config.MAX_EVAL_EXPECTED_TOOL_CALLS]:
+        if isinstance(entry, str):
+            entry = {"name": entry}
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        call: dict[str, Any] = {"name": name[:200]}
+        args = entry.get("args")
+        if isinstance(args, dict) and args:
+            call["args"] = args
+        expected_result = entry.get("result")
+        if expected_result not in (None, ""):
+            call["result"] = (
+                expected_result
+                if isinstance(expected_result, (dict, list))
+                else str(expected_result)[:2000]
+            )
+        calls.append(call)
+    return calls
+
+
 def _eval_case_fields(body: dict[str, Any]) -> dict[str, Any]:
     query = str(body.get("query") or "").strip()
     if not query:
@@ -5070,26 +5138,64 @@ def _eval_case_fields(body: dict[str, Any]) -> dict[str, Any]:
             : evals_config.MAX_EVAL_EXPECTED_OUTPUT_CHARS
         ],
         "expected_sources": _eval_expected_sources(body),
+        "expected_tool_calls": _eval_expected_tool_calls(body),
         "metadata": metadata if isinstance(metadata, dict) else {},
     }
+
+
+def _eval_ab_models(raw: Any) -> list[str]:
+    """Exactly two distinct curated models for an A/B run."""
+    if not isinstance(raw, list):
+        raise ApiError(400, "A/B testing needs two models")
+    allowed = list(evals_config.ab_models())
+    models: list[str] = []
+    for value in raw[: evals_config.MAX_AB_MODELS]:
+        model = str(value or "").strip()
+        if not model:
+            continue
+        if model not in allowed:
+            raise ApiError(400, f"Unsupported model: {model}")
+        if model in models:
+            raise ApiError(400, "Pick two different models")
+        models.append(model)
+    if len(models) != evals_config.MAX_AB_MODELS:
+        raise ApiError(400, "A/B testing needs two models")
+    return models
 
 
 def _eval_config(body: dict[str, Any]) -> dict[str, Any]:
     raw = body.get("config")
     if not isinstance(raw, dict):
         raw = {}
-    mode = str(raw.get("mode") or evals_config.DEFAULT_MODE).strip().lower()
-    if mode not in evals_config.MODES:
-        raise ApiError(400, "mode must be 'rag' or 'retrieval'")
     task = str(raw.get("task") or evals_config.DEFAULT_TASK).strip().lower()
     if task not in evals_config.TASKS:
         raise ApiError(400, "task must be 'rag' or 'agent'")
-    config: dict[str, Any] = {"mode": mode, "rerank": bool(raw.get("rerank")), "task": task}
+    default_mode = (
+        evals_config.MODE_CODE
+        if task == evals_config.TASK_AGENT
+        else evals_config.DEFAULT_MODE
+    )
+    mode = str(raw.get("mode") or default_mode).strip().lower()
+    if mode not in evals_config.MODES:
+        raise ApiError(
+            400, "mode must be 'rag', 'retrieval', 'code' or 'ab'"
+        )
+    if task == evals_config.TASK_AGENT and mode != evals_config.MODE_CODE:
+        raise ApiError(400, "An agent test is scored with code (mode 'code')")
+    if mode == evals_config.MODE_CODE and task != evals_config.TASK_AGENT:
+        raise ApiError(400, "Code scoring is only available for agent tests")
+    config: dict[str, Any] = {
+        "mode": mode,
+        "rerank": bool(raw.get("rerank")),
+        "task": task,
+    }
     if task == evals_config.TASK_AGENT:
         agent_id = str(raw.get("agentId") or "").strip()
         if not agent_id:
             raise ApiError(400, "Select an agent to evaluate")
         config["agentId"] = agent_id
+    if mode == evals_config.MODE_AB:
+        config["models"] = _eval_ab_models(raw.get("models"))
     return config
 
 
@@ -5169,6 +5275,7 @@ def _eval_lf_case(item: dict[str, Any]) -> dict[str, Any]:
         "query": parsed["query"],
         "expectedOutput": parsed["expectedOutput"],
         "expectedSources": parsed["expectedSources"],
+        "expectedToolCalls": parsed["expectedToolCalls"],
         "sourceTraceId": item.get("sourceTraceId"),
         "metadata": parsed["metadata"],
         "createdAt": item.get("createdAt"),
@@ -5375,8 +5482,11 @@ def _handle_eval_cases_add(
             raise ApiError(400, "Each case must be an object")
         fields = _eval_case_fields(entry)
         metadata = dict(fields["metadata"])
+        metadata.pop("expectedToolCalls", None)
         if fields["expected_sources"]:
             metadata["expectedSources"] = fields["expected_sources"]
+        if fields["expected_tool_calls"]:
+            metadata["expectedToolCalls"] = fields["expected_tool_calls"]
         try:
             item = lab_store.create_dataset_item(
                 dataset_name=full,
@@ -6104,7 +6214,7 @@ def _handle_lab_playground_judge(
         raise ApiError(400, "query and answer are required")
     expected = str(body.get("expectedOutput") or "").strip()
 
-    contexts: list[dict[str, Any]] = []
+    texts: list[str] = []
     raw_contexts = body.get("contexts")
     if isinstance(raw_contexts, list):
         for entry in raw_contexts[:20]:
@@ -6113,37 +6223,44 @@ def _handle_lab_playground_judge(
             )
             text = str(text or "").strip()
             if text:
-                contexts.append({"text": text[:4000]})
+                texts.append(text[:4000])
 
-    try:
-        relevance = evals_judge.judge_relevance(query, answer)
-        metrics: dict[str, Any] = {
-            "answer_relevance": {
-                "value": relevance["answer_relevance"],
-                "reasoning": relevance["reasoning"],
-            }
-        }
-        if expected:
-            correctness = evals_judge.judge_correctness(query, answer, expected)
-            metrics["answer_correctness"] = {
-                "value": correctness["answer_correctness"],
-                "reasoning": correctness["reasoning"],
-            }
-        if contexts:
-            faithfulness = evals_judge.judge_faithfulness(query, answer, contexts)
-            metrics["faithfulness"] = {
-                "value": faithfulness["faithfulness"],
-                "claims": faithfulness["claims"],
-                "reasoning": faithfulness["reasoning"],
-            }
-            context_relevance = evals_judge.judge_context_relevance(query, contexts)
-            metrics["context_relevance"] = {
-                "value": context_relevance["context_relevance"],
-                "reasoning": context_relevance["reasoning"],
-            }
-    except evals_judge.JudgeError as exc:
-        raise ApiError(502, str(exc)[:300]) from exc
-    return _json(200, {"metrics": metrics})
+    if not evals_ragas.available():
+        raise ApiError(503, "The RAGAS evaluator is unavailable")
+
+    # The playground scores one answer with the same RAGAS metrics the
+    # evaluation lab uses — no separate judge implementation.
+    scores: dict[str, float] = {}
+    errors: dict[str, str] = {}
+    outcome = evals_ragas.score_generation(
+        question=query, contexts=texts, answer=answer
+    )
+    scores.update(outcome.scores)
+    errors.update(outcome.errors)
+    if expected:
+        outcome = evals_ragas.score_answer_correctness(
+            question=query, answer=answer, reference=expected
+        )
+        scores.update(outcome.scores)
+        errors.update(outcome.errors)
+        if texts:
+            outcome = evals_ragas.score_retrieval(
+                question=query, contexts=texts, reference=expected
+            )
+            scores.update(outcome.scores)
+            errors.update(outcome.errors)
+
+    if not scores:
+        detail = "; ".join(f"{name}: {reason}" for name, reason in errors.items())
+        raise ApiError(502, f"Scoring failed: {detail or 'no metric could run'}")
+
+    return _json(
+        200,
+        {
+            "metrics": {name: {"value": value} for name, value in scores.items()},
+            "errors": errors,
+        },
+    )
 
 
 def _route_guardrails(

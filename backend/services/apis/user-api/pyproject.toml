@@ -11,4 +11,14 @@ dependencies = [
     # DynamoDB otherwise. Absent the extra, every path degrades safely.
     "redis>=5.0",
     "tzdata>=2024.1",
+    # The evaluation lab runs the **real RAGAS framework** (`src/evals/`) — the
+    # metrics are RAGAS' own implementations, not a reimplementation. It is
+    # imported lazily, so no other route pays for it at cold start, but it does
+    # ship in this zip (see the Makefile: the bundle is trimmed of the optional
+    # heavy stack RAGAS declares but these code paths never import).
+    "ragas==0.4.4",
+    # RAGAS calls its LLM and embeddings through LangChain; these are the
+    # Amazon Bedrock wrappers the adapter instantiates. `langchain-core` and
+    # `langchain-openai` arrive with RAGAS itself.
+    "langchain-aws>=1.9,<2",
 ]

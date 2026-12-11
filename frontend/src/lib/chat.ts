@@ -1,6 +1,7 @@
 import type { AgentOutputFormat } from './agents'
 import type {
   AgentAttachmentRef,
+  AgentMemoryRef,
   AgentSkillRef,
   AgentSource,
   AgentToolCache,
@@ -92,6 +93,8 @@ export type ChatTurn = {
   humanQuestion?: ChatQuestion
   /** Skills folded into the system prompt for this run (not tools). */
   skills: AgentSkillRef[]
+  /** Long-term memory records injected into this run's model calls. */
+  memory: AgentMemoryRef[]
   /** Storage files attached to this run (downloaded + extracted server-side). */
   attachments?: AgentAttachmentRef[]
   status: ChatTurnStatus
@@ -108,7 +111,10 @@ export type ChatTurn = {
   outputFormat: AgentOutputFormat
   agentId: string
   agentName: string
+  /** The model that produced the answer; for an Auto run, the one the runtime chose. */
   model: string
+  /** True when the run was routed: the user picked Auto, not this model. */
+  auto?: boolean
   at: string
   startedAt: number
   endedAt?: number

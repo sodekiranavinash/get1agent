@@ -1301,6 +1301,36 @@ locals {
       lambda_function_name = module.admin_console[0].function_name
       authorization_type   = "JWT"
     }
+    # Start a RAGAS evaluation of the assistant's committed eval set. The console
+    # creates the run and fires the eval worker (user-api) as a background invoke.
+    admin_ai_assistant_evaluations_start = {
+      method               = "POST"
+      path                 = "/v1/admin/ai-assistant/evaluations"
+      lambda_invoke_arn    = module.admin_console[0].invoke_arn
+      lambda_function_name = module.admin_console[0].function_name
+      authorization_type   = "JWT"
+    }
+    admin_ai_assistant_evaluation_detail = {
+      method               = "GET"
+      path                 = "/v1/admin/ai-assistant/evaluations/{runId}"
+      lambda_invoke_arn    = module.admin_console[0].invoke_arn
+      lambda_function_name = module.admin_console[0].function_name
+      authorization_type   = "JWT"
+    }
+    admin_ai_assistant_evaluation_case = {
+      method               = "GET"
+      path                 = "/v1/admin/ai-assistant/evaluations/{runId}/cases/{caseId}"
+      lambda_invoke_arn    = module.admin_console[0].invoke_arn
+      lambda_function_name = module.admin_console[0].function_name
+      authorization_type   = "JWT"
+    }
+    admin_ai_assistant_evaluation_delete = {
+      method               = "DELETE"
+      path                 = "/v1/admin/ai-assistant/evaluations/{runId}"
+      lambda_invoke_arn    = module.admin_console[0].invoke_arn
+      lambda_function_name = module.admin_console[0].function_name
+      authorization_type   = "JWT"
+    }
     admin_ai_assistant_knowledge = {
       method               = "GET"
       path                 = "/v1/admin/ai-assistant/knowledge"

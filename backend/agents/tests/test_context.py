@@ -64,6 +64,21 @@ class TrimToolResultsTests(unittest.TestCase):
         # The web result that is not among the last 1 is truncated.
         self.assertTrue(_text_of(trimmed[3]).endswith(context.TRUNCATION_MARKER))
 
+    def test_computed_result_keeps_its_numbers(self) -> None:
+        # A conversion's answer sits at the end of a code-interpreter payload.
+        # Capping it to prose size cut the number off, which left the model with
+        # no evidence and is how a memory record became the "answer".
+        payload = "result\n" * 400 + "INR 15,600,000"
+        messages = (
+            _pair("c", "code-interpreter", payload)
+            + _pair("a", "web-search", "A" * 5000)
+            + _pair("b", "web-search", "B" * 5000)
+        )
+        trimmed = context.trim_tool_results(
+            messages, max_chars=100, keep_full=1, recent_chars=500
+        )
+        self.assertEqual(_text_of(trimmed[1]), payload)
+
     def test_short_result_untouched(self) -> None:
         messages = _pair("a", "web-search", "short") + _pair("b", "web-search", "also short")
         trimmed = context.trim_tool_results(messages, max_chars=100, keep_full=0)

@@ -399,6 +399,11 @@ def ai_assistant_eval_run_sk(run_id: str) -> str:
     return f"{AI_ASSISTANT_EVAL_RUN_PREFIX}{run_id}"
 
 
+def ai_assistant_eval_case_sk(run_id: str, case_id: str) -> str:
+    """One case result inside an AI Assistant eval run's partition prefix."""
+    return f"{AI_ASSISTANT_EVAL_RUN_PREFIX}{run_id}#CASE#{case_id}"
+
+
 def ai_assistant_rate_sk(window: str) -> str:
     """A per-IP guest counter for one fixed window (under ``RATE#ai-assistant``)."""
     return f"W#{window}"

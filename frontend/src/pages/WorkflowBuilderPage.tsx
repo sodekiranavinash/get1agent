@@ -40,6 +40,7 @@ import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { Dialog } from '../components/ui/Dialog'
 import { Segmented } from '../components/ui/Segmented'
 import { Spinner } from '../components/ui/Spinner'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { AgentPalette, AGENT_DND_TYPE } from '../components/workflow-builder/AgentPalette'
 import { WorkflowNodeView, type WorkflowFlowNode } from '../components/workflow-builder/WorkflowNode'
 import {
@@ -55,7 +56,13 @@ import { IDS } from '../lib/demo/shared'
 import { streamDemoWorkflowRun } from '../lib/demo/demoRun'
 import { agentRunConfigured } from '../lib/agentRun'
 import { computeWorkflowFlow, edgeVisual } from '../lib/builderFlow'
-import { runWorkflowStream, type WorkflowRunEvent, type WorkflowRunFields } from '../lib/workflowRun'
+import { traceViewHref } from '../lib/trace'
+import {
+  isHandoffTool,
+  runWorkflowStream,
+  type WorkflowRunEvent,
+  type WorkflowRunFields,
+} from '../lib/workflowRun'
 import {
   createWorkflowRunFields,
   markWorkflowError,
@@ -270,6 +277,15 @@ export function WorkflowBuilderPage() {
   const [runConversationId, setRunConversationId] = useState('')
   const [running, setRunning] = useState(false)
   const runAbortRef = useRef<AbortController | null>(null)
+  // Real tool steps across the run — swarm handoffs are transitions, not tools.
+  const toolCount = useMemo(
+    () =>
+      run?.nodes.reduce(
+        (total, node) => total + node.tools.filter((tool) => !isHandoffTool(tool.name)).length,
+        0,
+      ) ?? 0,
+    [run],
+  )
   const { getAccessTokenSilently } = useAuth0()
 
   const hydratedRef = useRef(false)
@@ -818,37 +834,45 @@ export function WorkflowBuilderPage() {
             />
           </ReactFlowProvider>
 
-          <aside className="flex w-[340px] shrink-0 flex-col border-l border-border bg-surface/40">
-            <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-2">
-              {(['inspect', 'run', 'history'] as const).map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  onClick={() => setTab(value)}
-                  className={`rounded-md px-2.5 py-1 text-[12px] font-medium capitalize transition-colors ${
-                    tab === value
-                      ? 'bg-raised text-foreground'
-                      : 'text-subtle hover:text-foreground'
-                  }`}
-                >
-                  {value === 'inspect' ? 'Inspect' : value === 'run' ? 'Run' : 'History'}
-                </button>
-              ))}
-            </div>
+          <aside className="flex w-[384px] shrink-0 flex-col border-l border-border bg-surface">
+            <Tabs
+              value={tab}
+              onValueChange={(value) => setTab(value as 'inspect' | 'run' | 'history')}
+              className="flex min-h-0 flex-1 flex-col gap-0"
+            >
+              <div className="shrink-0 border-b border-border px-4 pt-3.5 pb-3">
+                <div className="mb-2.5">
+                  <h2 className="text-[13px] font-semibold text-foreground">Workflow</h2>
+                  <p className="text-[11px] text-subtle">Inspect, run &amp; history</p>
+                </div>
+                <TabsList className="w-full">
+                  <TabsTrigger value="inspect">Inspect</TabsTrigger>
+                  <TabsTrigger value="run">
+                    Live
+                    {toolCount > 0 ? (
+                      <span className="rounded-full bg-raised px-1.5 text-[10px] font-semibold tabular-nums text-subtle">
+                        {toolCount}
+                      </span>
+                    ) : null}
+                  </TabsTrigger>
+                  <TabsTrigger value="history">History</TabsTrigger>
+                </TabsList>
+              </div>
 
-            {tab === 'inspect' ? (
-              <WorkflowInspector
-                node={selectedNode}
-                agents={agents}
-                skills={skillList}
-                knowledgeBases={knowledgeBases}
-                hasSchedule={hasSchedule}
-                onAddSchedule={addSchedule}
-              />
-            ) : tab === 'run' ? (
-              <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto p-4">
-                <div className="space-y-3">
-                  <div className="rounded-lg border border-border bg-canvas/40 p-3">
+              <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
+                <TabsContent value="inspect">
+                  <WorkflowInspector
+                    node={selectedNode}
+                    agents={agents}
+                    skills={skillList}
+                    knowledgeBases={knowledgeBases}
+                    hasSchedule={hasSchedule}
+                    onAddSchedule={addSchedule}
+                  />
+                </TabsContent>
+
+                <TabsContent value="run">
+                  <div className="border-b border-border/70 p-3">
                     <textarea
                       value={runDraft}
                       onChange={(event) => setRunDraft(event.target.value)}
@@ -861,13 +885,15 @@ export function WorkflowBuilderPage() {
                       rows={2}
                       placeholder="Ask this workflow…"
                       disabled={running}
-                      className="scrollbar-thin w-full resize-y rounded-md border border-border bg-surface px-2.5 py-2 text-[12.5px] leading-relaxed text-foreground outline-none placeholder:text-subtle focus-visible:border-accent/50 focus-visible:ring-2 focus-visible:ring-accent/20 disabled:opacity-60"
+                      className="scrollbar-thin w-full resize-y rounded-lg border border-border bg-canvas px-2.5 py-2 text-[12.5px] leading-relaxed text-foreground outline-none placeholder:text-subtle focus-visible:border-accent/50 focus-visible:ring-2 focus-visible:ring-accent/20 disabled:opacity-60"
                     />
                     <div className="mt-2 flex items-center justify-between gap-2">
                       <Button
                         variant={running ? 'outline' : 'primary'}
                         size="sm"
-                        icon={running ? <Square className="size-3.5" /> : <Play className="size-3.5" />}
+                        icon={
+                          running ? <Square className="size-3.5" /> : <Play className="size-3.5" />
+                        }
                         onClick={running ? handleStopRun : () => void handleRun(runDraft)}
                         disabled={!running && (!configured || !runDraft.trim())}
                       >
@@ -876,8 +902,9 @@ export function WorkflowBuilderPage() {
                       <span className="text-[10.5px] text-subtle">Asked each run — not saved</span>
                     </div>
                   </div>
+
                   {run ? (
-                    <div className="space-y-3">
+                    <div className="space-y-3 p-3">
                       <WorkflowRunTimeline run={run} />
                       {run.answer && run.status !== 'streaming' && runConversationId ? (
                         <Link
@@ -893,23 +920,34 @@ export function WorkflowBuilderPage() {
                           <ArrowUpRight className="size-3.5 shrink-0 text-subtle" />
                         </Link>
                       ) : null}
+                      {run.status !== 'streaming' && traceViewHref(run.traceUrl, run.traceId) ? (
+                        <a
+                          href={traceViewHref(run.traceUrl, run.traceId) ?? undefined}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-subtle transition-colors hover:text-accent"
+                        >
+                          View trace
+                          <ArrowUpRight className="size-3" strokeWidth={1.9} />
+                        </a>
+                      ) : null}
                     </div>
                   ) : (
-                    <p className="mt-8 text-center text-[12px] text-subtle">
+                    <div className="px-5 py-10 text-center text-[12px] text-subtle">
                       Run the workflow to see each agent&apos;s steps here.
-                    </p>
+                    </div>
                   )}
-                </div>
+                </TabsContent>
+
+                <TabsContent value="history">
+                  <WorkflowHistory
+                    workflowId={workflowId ?? ''}
+                    workflowName={name}
+                    refreshKey={runConversationId ? 1 : 0}
+                  />
+                </TabsContent>
               </div>
-            ) : (
-              <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
-                <WorkflowHistory
-                  workflowId={workflowId ?? ''}
-                  workflowName={name}
-                  refreshKey={runConversationId ? 1 : 0}
-                />
-              </div>
-            )}
+            </Tabs>
           </aside>
         </div>
 

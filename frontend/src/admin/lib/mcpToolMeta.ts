@@ -51,7 +51,9 @@ export function toolIcon(name: string): LucideIcon {
  * section. The field name must match the tool's `inputSchema` key.
  */
 const ADVANCED_FROM: Record<string, string> = {
-  'web-search': 'includeDomains',
+  // The connector's request-level filters (domain include/exclude and the
+  // published-date bounds) are everyday-rare, so they collapse.
+  'web-search': 'filters',
 }
 
 export function advancedFrom(toolName: string): string | undefined {

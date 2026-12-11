@@ -6,6 +6,7 @@ import {
   Crown,
   FileStack,
   FileText,
+  ListOrdered,
   MessageSquare,
   Plug,
   RotateCcw,
@@ -39,6 +40,8 @@ import type { WorkflowFlowNode } from './WorkflowNode'
 import { useWorkflowBuilder } from './WorkflowBuilderContext'
 
 const INHERIT = '__inherit__'
+/** Radix Select cannot use an empty string, so the platform planner is a sentinel. */
+const PLATFORM_PLANNER = '__platform_planner__'
 
 function Section({
   icon,
@@ -320,7 +323,7 @@ function AgentInspector({
 }
 
 function HostInspector({ node }: { node: WorkflowFlowNode }) {
-  const { updateNodeData } = useWorkflowBuilder()
+  const { updateNodeData, mode } = useWorkflowBuilder()
   const guardrails = useGuardrails()
   const guardrailId = node.data.guardrailId ?? ''
   const defaultGuardrailName = (guardrails.data?.guardrails ?? []).find(
@@ -387,6 +390,35 @@ function HostInspector({ node }: { node: WorkflowFlowNode }) {
           </SelectContent>
         </Select>
       </Section>
+
+      {mode === 'swarm' ? (
+        <Section
+          icon={<ListOrdered className="size-3.5" />}
+          title="Planner"
+          hint="The model that decides which agents run, in what order, before any of them starts. Chat can override it per run."
+        >
+          <Select
+            value={node.data.plannerModel || PLATFORM_PLANNER}
+            onValueChange={(value) =>
+              updateNodeData(node.id, {
+                plannerModel: value === PLATFORM_PLANNER ? '' : value,
+              })
+            }
+          >
+            <SelectTrigger size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={PLATFORM_PLANNER}>Platform default</SelectItem>
+              {AGENT_MODELS.map((model) => (
+                <SelectItem key={model.id} value={model.id}>
+                  {model.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Section>
+      ) : null}
 
       <Section
         icon={<Sparkles className="size-3.5" />}

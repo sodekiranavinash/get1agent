@@ -56,7 +56,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 
 # The packaged Lambda flattens everything to one directory; locally the repo layout
 # is two levels up from this file (`backend/ai-assistant/main.py`).
@@ -194,6 +194,42 @@ def create_app() -> FastAPI:
     @app.get("/health")
     def health() -> dict[str, Any]:
         return {"status": "ok", "config": settings.snapshot()}
+
+    @app.post("/internal/invoke")
+    async def internal_invoke(request: Request) -> Response:
+        """The local stand-in for a direct Lambda invoke.
+
+        In production the evaluation worker calls
+        ``lambda:InvokeFunction`` with a payload carrying ``action``; here there
+        is no Lambda to invoke, so the same payload is handed to the same
+        ``handler.lambda_handler`` — which recognises it because a direct
+        invoke-style event has no ``requestContext``. The gate is therefore
+        identical in both places: a public API Gateway request can never take
+        this branch.
+
+        This server is loopback-only and a development tool; it is not a route
+        the deployed function exposes.
+        """
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            return JSONResponse(
+                {"ok": False, "error": "payload must be an object"}, status_code=400
+            )
+        if not str(payload.get("action") or "").strip():
+            return JSONResponse(
+                {"ok": False, "error": "action is required"}, status_code=400
+            )
+        # The handler drives its turn with `asyncio.run`, so it must not run on
+        # this server's event loop — offload it exactly like the public routes do.
+        import anyio  # noqa: PLC0415
+
+        try:
+            result = await anyio.to_thread.run_sync(lambda: lambda_handler(payload, None))
+        except Exception as exc:  # noqa: BLE001 - a bridge must answer in JSON
+            return JSONResponse(
+                {"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500
+            )
+        return JSONResponse(result)
 
     @app.post("/v1/ai-assistant/{route}")
     async def turn(route: str, request: Request) -> Response:

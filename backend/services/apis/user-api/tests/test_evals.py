@@ -1,11 +1,16 @@
-"""Unit tests for the evaluation-lab metrics and judge parsing.
+"""Unit tests for the evaluation lab: code metrics, config and the RAGAS adapter.
+
+The lab runs the **real RAGAS framework**, so the adapter is exercised for real
+where it can be without a model call (`ToolCallAccuracy` / `ToolCallF1` are
+deterministic), and the window-free helpers are tested directly. Nothing here
+touches Bedrock, DynamoDB or S3.
 
 Run with: ``make -C backend/services/apis/user-api test``
 """
 
 from __future__ import annotations
 
-import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -14,125 +19,200 @@ from unittest import mock
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
 
-from src.evals import judge, metrics  # noqa: E402
-from src.evals import agent_client  # noqa: E402
-from src.evals import playground  # noqa: E402
+from src.evals import agent_client, config, metrics, ragas_metrics  # noqa: E402
 
 
-class RetrievalMetricsTests(unittest.TestCase):
-    def test_no_expected_sources_is_omitted(self) -> None:
-        self.assertEqual(metrics.retrieval_metrics([{"documentId": "a"}], []), {})
+class ContextF1Tests(unittest.TestCase):
+    def test_harmonic_mean(self) -> None:
+        self.assertEqual(metrics.context_f1(1.0, 1.0), 1.0)
+        self.assertEqual(metrics.context_f1(1.0, 0.5), 0.6667)
+        self.assertEqual(metrics.context_f1(0.0, 1.0), 0.0)
 
-    def test_perfect_match(self) -> None:
-        chunks = [
-            {"documentId": "a", "page": 1},
-            {"documentId": "b", "page": 2},
+    def test_non_numeric_is_zero(self) -> None:
+        self.assertEqual(metrics.context_f1(None, 1.0), 0.0)
+
+
+class AnswerCorrectnessTests(unittest.TestCase):
+    def test_identical_answers_score_one(self) -> None:
+        self.assertEqual(
+            metrics.answer_correctness("The fee is 500 rupees.", "the fee is 500 rupees"),
+            1.0,
+        )
+
+    def test_partial_overlap(self) -> None:
+        score = metrics.answer_correctness(
+            "Acme charges 500 rupees", "Acme charges 500 rupees per year"
+        )
+        self.assertGreater(score, 0.0)
+        self.assertLess(score, 1.0)
+
+    def test_unrelated_and_empty_answers_score_zero(self) -> None:
+        self.assertEqual(metrics.answer_correctness("completely different", "abc"), 0.0)
+        self.assertEqual(metrics.answer_correctness("", "abc"), 0.0)
+        self.assertEqual(metrics.answer_correctness("abc", ""), 0.0)
+
+
+class ToolMetricsTests(unittest.TestCase):
+    def test_perfect_match_ignores_order(self) -> None:
+        actual = [
+            {"name": "search-user-knowledge-bases", "args": {"query": "fees"}},
+            {"name": "http-fetch", "args": {"url": "https://x.test"}},
         ]
-        expected = [{"documentId": "a", "page": 1}, {"documentId": "b", "page": 2}]
-        result = metrics.retrieval_metrics(chunks, expected)
-        self.assertEqual(result["context_recall"], 1.0)
-        self.assertEqual(result["context_precision"], 1.0)
-        self.assertEqual(result["hit_rate"], 1.0)
-        self.assertEqual(result["mrr"], 1.0)
-
-    def test_partial_recall_and_rank(self) -> None:
-        chunks = [
-            {"documentId": "x", "page": 9},
-            {"documentId": "a", "page": 1},
-            {"documentId": "b", "page": 2},
+        expected = [
+            {"name": "http-fetch", "args": {"url": "https://x.test"}},
+            {"name": "search-user-knowledge-bases", "args": {"query": "fees"}},
         ]
-        expected = [{"documentId": "a", "page": 1}, {"documentId": "b", "page": 2}]
-        result = metrics.retrieval_metrics(chunks, expected)
-        self.assertEqual(result["context_recall"], 1.0)
-        self.assertAlmostEqual(result["context_precision"], round(2 / 3, 4))
-        self.assertEqual(result["hit_rate"], 1.0)
-        # First relevant is at rank 2.
-        self.assertEqual(result["mrr"], 0.5)
+        result = metrics.tool_metrics(actual, expected)
+        self.assertEqual(result["tool_calls"], 2.0)
+        self.assertEqual(result["tool_recall"], 1.0)
+        self.assertEqual(result["tool_precision"], 1.0)
+        self.assertEqual(result["tool_f1"], 1.0)
 
-    def test_missing_relevant_lowers_recall(self) -> None:
-        chunks = [{"documentId": "a", "page": 1}]
-        expected = [{"documentId": "a", "page": 1}, {"documentId": "b", "page": 2}]
-        result = metrics.retrieval_metrics(chunks, expected)
-        self.assertEqual(result["context_recall"], 0.5)
-        self.assertEqual(result["context_precision"], 1.0)
-        self.assertEqual(result["hit_rate"], 1.0)
+    def test_arguments_must_match(self) -> None:
+        actual = [{"name": "search", "args": {"query": "fees"}}]
+        expected = [{"name": "search", "args": {"query": "refunds"}}]
+        result = metrics.tool_metrics(actual, expected)
+        self.assertEqual(result["tool_recall"], 0.0)
+        self.assertEqual(result["tool_precision"], 0.0)
 
-    def test_page_less_expected_matches_any_page(self) -> None:
-        chunks = [{"documentId": "a", "page": 7}]
-        expected = [{"documentId": "a", "page": None}]
-        result = metrics.retrieval_metrics(chunks, expected)
-        self.assertEqual(result["context_recall"], 1.0)
-        self.assertEqual(result["mrr"], 1.0)
+    def test_expected_arguments_are_a_subset(self) -> None:
+        actual = [{"name": "search", "args": {"query": "fees", "topK": 10}}]
+        expected = [{"name": "search", "args": {"query": "Fees"}}]
+        self.assertEqual(metrics.tool_metrics(actual, expected)["tool_recall"], 1.0)
 
-    def test_no_chunks_zeroes_metrics(self) -> None:
-        result = metrics.retrieval_metrics([], [{"documentId": "a", "page": 1}])
-        self.assertEqual(result["context_recall"], 0.0)
-        self.assertEqual(result["context_precision"], 0.0)
-        self.assertEqual(result["hit_rate"], 0.0)
-        self.assertEqual(result["mrr"], 0.0)
+    def test_expected_result_is_a_substring(self) -> None:
+        actual = [{"name": "code-interpreter", "result": "total: 42 rupees"}]
+        self.assertEqual(
+            metrics.tool_metrics(
+                actual, [{"name": "code-interpreter", "result": "42 rupees"}]
+            )["tool_recall"],
+            1.0,
+        )
+        self.assertEqual(
+            metrics.tool_metrics(
+                actual, [{"name": "code-interpreter", "result": "99 rupees"}]
+            )["tool_recall"],
+            0.0,
+        )
+
+    def test_remote_namespace_is_stripped(self) -> None:
+        actual = [{"name": "github/search", "args": {}}]
+        expected = [{"name": "search", "args": {}}]
+        self.assertEqual(metrics.tool_metrics(actual, expected)["tool_recall"], 1.0)
+
+    def test_no_expected_calls_reports_only_the_count(self) -> None:
+        self.assertEqual(metrics.tool_metrics([{"name": "a"}], []), {"tool_calls": 1.0})
+        self.assertEqual(metrics.tool_metrics([], None), {"tool_calls": 0.0})
+
+    def test_extra_calls_lower_precision(self) -> None:
+        result = metrics.tool_metrics(
+            [{"name": "a"}, {"name": "b"}], [{"name": "a"}]
+        )
+        self.assertEqual(result["tool_precision"], 0.5)
+        self.assertEqual(result["tool_recall"], 1.0)
+        self.assertAlmostEqual(result["tool_f1"], round(2 * 0.5 * 1.0 / 1.5, 4))
+
+    def test_one_expected_call_consumes_one_actual_call(self) -> None:
+        # The same tool invoked twice must not satisfy two identical
+        # expectations with a single call.
+        actual = [{"name": "search", "args": {}}]
+        expected = [{"name": "search", "args": {}}, {"name": "search", "args": {}}]
+        result = metrics.tool_metrics(actual, expected)
+        self.assertEqual(result["tool_recall"], 0.5)
 
 
 class AggregateMetricsTests(unittest.TestCase):
     def test_averages_present_metrics_only(self) -> None:
         rows = [
-            {"faithfulness": 1.0, "hit_rate": 1.0},
-            {"faithfulness": 0.5, "hit_rate": 0.0},
-            {"faithfulness": 1.0},  # hit_rate omitted for this case
+            {"faithfulness": 1.0, "context_recall": 1.0},
+            {"faithfulness": 0.5, "context_recall": 0.0},
+            {"faithfulness": 1.0},  # context_recall omitted for this case
         ]
         result = metrics.aggregate_metrics(rows)
         self.assertAlmostEqual(result["faithfulness"], 0.8333)
         self.assertEqual(result["faithfulness_cases"], 3)
-        self.assertEqual(result["hit_rate"], 0.5)
-        self.assertEqual(result["hit_rate_cases"], 2)
-        self.assertNotIn("answer_correctness", result)
+        self.assertEqual(result["context_recall"], 0.5)
+        self.assertEqual(result["context_recall_cases"], 2)
+        self.assertNotIn("answer_relevance", result)
 
     def test_booleans_and_non_numeric_ignored(self) -> None:
-        result = metrics.aggregate_metrics([{"faithfulness": True, "note": "x"}])
-        self.assertEqual(result, {})
-
-
-class ExtractJsonTests(unittest.TestCase):
-    def test_plain_object(self) -> None:
-        self.assertEqual(judge.extract_json('{"a": 1}'), {"a": 1})
-
-    def test_fenced_object(self) -> None:
-        text = 'Here you go:\n```json\n{"a": 2}\n```\n'
-        self.assertEqual(judge.extract_json(text), {"a": 2})
-
-    def test_surrounded_object(self) -> None:
-        self.assertEqual(judge.extract_json('sure {"a": {"b": 3}} done'), {"a": {"b": 3}})
-
-    def test_invalid_raises(self) -> None:
-        with self.assertRaises(judge.JudgeError):
-            judge.extract_json("not json")
-
-
-class ScoreTests(unittest.TestCase):
-    def test_clamps_and_coerces(self) -> None:
-        self.assertEqual(judge._score(1.5), 1.0)
-        self.assertEqual(judge._score(-2), 0.0)
-        self.assertEqual(judge._score("0.25"), 0.25)
-        self.assertEqual(judge._score(None), 0.0)
-
-
-class TrajectoryMetricsTests(unittest.TestCase):
-    def test_perfect_overlap(self) -> None:
-        result = metrics.trajectory_metrics(
-            ["search", "web", "search"], ["search", "search", "web"]
+        self.assertEqual(
+            metrics.aggregate_metrics([{"faithfulness": True, "note": "x"}]), {}
         )
-        self.assertEqual(result["tool_calls"], 3.0)
-        self.assertEqual(result["tool_precision"], 1.0)
-        self.assertEqual(result["tool_recall"], 1.0)
-        self.assertEqual(result["tool_f1"], 1.0)
 
-    def test_no_expected_tools(self) -> None:
-        self.assertEqual(metrics.trajectory_metrics(["a"], None), {"tool_calls": 1.0})
+    def test_ab_namespaces_stay_separate(self) -> None:
+        rows = [
+            {"a.faithfulness": 1.0, "b.faithfulness": 0.0, "a.answer_relevance": 0.5},
+        ]
+        result = metrics.aggregate_metrics(rows)
+        self.assertEqual(result["a.faithfulness"], 1.0)
+        self.assertEqual(result["b.faithfulness"], 0.0)
+        self.assertEqual(result["a.answer_relevance"], 0.5)
+        self.assertNotIn("b.answer_relevance", result)
 
-    def test_extra_calls_lower_precision(self) -> None:
-        result = metrics.trajectory_metrics(["a", "b"], ["a"])
-        self.assertEqual(result["tool_precision"], 0.5)
-        self.assertEqual(result["tool_recall"], 1.0)
-        self.assertAlmostEqual(result["tool_f1"], round(2 * 0.5 * 1.0 / 1.5, 4))
+    def test_metric_order_groups_namespaces(self) -> None:
+        order = metrics._metric_order(
+            ["b.context_f1", "a.context_f1", "a.faithfulness", "faithfulness"]
+        )
+        self.assertEqual(order[0], "faithfulness")
+        self.assertIn("a.faithfulness", order)
+        self.assertLess(order.index("a.context_f1"), order.index("b.context_f1"))
+
+
+class ConfigTests(unittest.TestCase):
+    def test_modes_and_tasks(self) -> None:
+        self.assertEqual(
+            set(config.MODES), {"rag", "retrieval", "code", "ab"}
+        )
+        self.assertEqual(set(config.TASKS), {"rag", "agent"})
+        self.assertEqual(config.DEFAULT_MODE, "rag")
+
+    def test_ab_models_override(self) -> None:
+        with mock.patch.dict(
+            os.environ, {"EVAL_AB_MODELS": "deepseek.v3.2, zai.glm-4.7-flash"}
+        ):
+            self.assertEqual(
+                config.ab_models(), ("deepseek.v3.2", "zai.glm-4.7-flash")
+            )
+
+    def test_ab_models_default_to_the_curated_set(self) -> None:
+        with mock.patch.dict(os.environ, {"EVAL_AB_MODELS": ""}):
+            self.assertEqual(config.ab_models(), config.EVAL_MODELS)
+
+    def test_metric_names_are_the_ragas_ones(self) -> None:
+        self.assertIn("context_recall", config.RAGAS_RETRIEVER_METRICS)
+        self.assertIn("context_precision", config.RAGAS_RETRIEVER_METRICS)
+        self.assertEqual(config.RAGAS_CORRECTNESS_METRIC, "answer_correctness")
+        self.assertIn("tool_call_f1", config.RAGAS_TOOL_METRICS)
+
+    def test_the_bare_nova_id_maps_to_the_invocable_profile(self) -> None:
+        """`amazon.nova-2-lite-v1:0` is not invocable on-demand; only `global.` is."""
+        with mock.patch.dict(
+            os.environ,
+            {"EVAL_JUDGE_MODEL": "amazon.nova-2-lite-v1:0", "EVAL_RAGAS_MODEL": ""},
+        ):
+            self.assertEqual(
+                config.ragas_model(), "global.amazon.nova-2-lite-v1:0"
+            )
+        with mock.patch.dict(
+            os.environ,
+            {"EVAL_ANSWER_MODEL": "amazon.nova-2-lite-v1:0"},
+        ):
+            self.assertEqual(
+                config.answer_model(), "global.amazon.nova-2-lite-v1:0"
+            )
+
+    def test_ai_assistant_judge_default_is_invocable(self) -> None:
+        from data.repositories import ai_assistant_settings
+
+        self.assertEqual(
+            ai_assistant_settings.DEFAULT_JUDGE_MODEL,
+            "global.amazon.nova-2-lite-v1:0",
+        )
+        normalized = ai_assistant_settings.normalize(
+            {"judgeModel": "amazon.nova-2-lite-v1:0"}
+        )
+        self.assertEqual(normalized["judgeModel"], "global.amazon.nova-2-lite-v1:0")
 
 
 class AgentFrameTests(unittest.TestCase):
@@ -147,76 +227,109 @@ class AgentFrameTests(unittest.TestCase):
         self.assertIsNone(agent_client._frames("data: not-json"))
         self.assertIsNone(agent_client._frames("data: "))
 
+    def test_tool_calls_join_start_input_and_result(self) -> None:
+        frames = [
+            {"type": "tool.start", "toolUseId": "t1", "name": "search"},
+            {"type": "tool.input", "toolUseId": "t1", "input": {"query": "fees"}},
+            {"type": "tool.result", "toolUseId": "t1", "status": "ok", "data": "hit"},
+            {"type": "tool.start", "toolUseId": "t2", "name": "http-fetch"},
+            {"type": "tool.input", "toolUseId": "t2", "input": {"url": "u"}},
+            {"type": "tool.result", "toolUseId": "t2", "status": "ok", "data": None},
+        ]
+        calls = agent_client._tool_calls(frames)
+        self.assertEqual([call["name"] for call in calls], ["search", "http-fetch"])
+        self.assertEqual(calls[0]["args"], {"query": "fees"})
+        self.assertEqual(calls[0]["result"], "hit")
+        self.assertIsNone(calls[1]["result"])
 
-class PlaygroundMessageTests(unittest.TestCase):
-    def test_normalizes_roles_and_content(self) -> None:
-        result = playground._clean_messages(
-            [
-                {"role": "SYSTEM", "content": "a"},
-                {"role": "weird", "content": "b"},
-                {"role": "user"},
-            ]
+    def test_tool_calls_skip_unnamed_frames(self) -> None:
+        self.assertEqual(
+            agent_client._tool_calls([{"type": "tool.start", "toolUseId": "x"}]), []
+        )
+
+
+class RagasAdapterTests(unittest.TestCase):
+    """The adapter against the real framework — no model call, no network."""
+
+    def test_outcome_merge_and_error_text(self) -> None:
+        outcome = ragas_metrics.Outcome()
+        outcome.merge(ragas_metrics.Outcome(scores={"faithfulness": 0.5}))
+        outcome.merge(
+            ragas_metrics.Outcome(errors={"context_recall": "boom"})
+        )
+        self.assertEqual(outcome.scores, {"faithfulness": 0.5})
+        self.assertEqual(outcome.error_text(), "context_recall: boom")
+
+    def test_datasets_shim_installs_a_module(self) -> None:
+        ragas_metrics._install_datasets_shim()
+        self.assertIn("datasets", sys.modules)
+        self.assertTrue(hasattr(sys.modules["datasets"], "Dataset"))
+
+    def test_tool_call_messages_normalizes(self) -> None:
+        self.assertEqual(
+            ragas_metrics.tool_call_messages(
+                [
+                    {"name": "search", "args": {"q": "x"}},
+                    {"name": "  "},
+                    {"name": "noargs", "args": "not-a-dict"},
+                    "nope",
+                ]
+            ),
+            [("search", {"q": "x"}), ("noargs", {})],
+        )
+
+    def test_tool_calls_score_with_the_real_framework(self) -> None:
+        outcome = ragas_metrics.score_tool_calls(
+            question="what are the fees?",
+            actual_calls=[
+                {"name": "http-fetch", "args": {"url": "https://x.test"}},
+                {"name": "search", "args": {"query": "fees"}},
+            ],
+            expected_calls=[
+                {"name": "search", "args": {"query": "fees"}},
+                {"name": "http-fetch", "args": {"url": "https://x.test"}},
+            ],
+            timeout=30.0,
+        )
+        # Order-insensitive: the same work in a different order is correct.
+        self.assertEqual(outcome.errors, {})
+        self.assertAlmostEqual(outcome.scores["tool_call_accuracy"], 1.0)
+        self.assertAlmostEqual(outcome.scores["tool_call_f1"], 1.0)
+
+    def test_missing_tool_call_lowers_the_score(self) -> None:
+        outcome = ragas_metrics.score_tool_calls(
+            question="what are the fees?",
+            actual_calls=[{"name": "search", "args": {"query": "fees"}}],
+            expected_calls=[
+                {"name": "search", "args": {"query": "fees"}},
+                {"name": "http-fetch", "args": {"url": "https://x.test"}},
+            ],
+            timeout=30.0,
+        )
+        self.assertLess(outcome.scores["tool_call_f1"], 1.0)
+        self.assertLess(outcome.scores["tool_call_accuracy"], 1.0)
+
+    def test_no_expected_calls_scores_nothing(self) -> None:
+        outcome = ragas_metrics.score_tool_calls(
+            question="q", actual_calls=[{"name": "search"}], expected_calls=[]
+        )
+        self.assertEqual(outcome.scores, {})
+        self.assertEqual(outcome.errors, {})
+
+    def test_retrieval_and_generation_skip_missing_inputs(self) -> None:
+        # No reference answer / no answer ⇒ nothing to score, and no model call.
+        self.assertEqual(
+            ragas_metrics.score_retrieval(
+                question="q", contexts=["c"], reference=""
+            ).scores,
+            {},
         )
         self.assertEqual(
-            result,
-            [
-                {"role": "system", "content": "a"},
-                {"role": "user", "content": "b"},
-                {"role": "user", "content": ""},
-            ],
+            ragas_metrics.score_generation(
+                question="q", contexts=[], answer=""
+            ).scores,
+            {},
         )
-
-    def test_rejects_empty(self) -> None:
-        with self.assertRaises(playground.PlaygroundError):
-            playground._clean_messages([])
-
-
-class JudgeScoringTests(unittest.TestCase):
-    def _chat(self, payload: dict):
-        return mock.patch.object(judge, "_chat", return_value=json.dumps(payload))
-
-    def test_faithfulness_fraction(self) -> None:
-        payload = {
-            "claims": [
-                {"text": "a", "supported": True},
-                {"text": "b", "supported": False},
-                {"text": "c", "supported": True},
-            ],
-            "reasoning": "r",
-        }
-        with self._chat(payload):
-            result = judge.judge_faithfulness("q", "ans", [{"text": "ctx"}])
-        self.assertAlmostEqual(result["faithfulness"], round(2 / 3, 4))
-        self.assertEqual(result["totalClaims"], 3)
-        self.assertEqual(result["supportedClaims"], 2)
-        self.assertFalse(result["claims"][1]["supported"])
-
-    def test_faithfulness_vacuous_when_no_claims(self) -> None:
-        with self._chat({"claims": [], "reasoning": "idk"}):
-            result = judge.judge_faithfulness("q", "I don't know", [])
-        self.assertEqual(result["faithfulness"], 1.0)
-        self.assertEqual(result["totalClaims"], 0)
-
-    def test_context_relevance_fraction(self) -> None:
-        payload = {
-            "passages": [
-                {"index": 1, "relevant": True},
-                {"index": 2, "relevant": False},
-                {"index": 3, "relevant": True},
-            ],
-            "reasoning": "r",
-        }
-        with self._chat(payload):
-            result = judge.judge_context_relevance(
-                "q", [{"text": "a"}, {"text": "b"}, {"text": "c"}]
-            )
-        self.assertAlmostEqual(result["context_relevance"], round(2 / 3, 4))
-        self.assertEqual(result["relevantPassages"], 2)
-        self.assertEqual(result["totalPassages"], 3)
-
-    def test_context_relevance_without_context(self) -> None:
-        result = judge.judge_context_relevance("q", [])
-        self.assertEqual(result["context_relevance"], 0.0)
 
 
 if __name__ == "__main__":

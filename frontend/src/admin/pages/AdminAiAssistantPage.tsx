@@ -31,6 +31,7 @@ import {
   type AviSettings,
   type AviTrace,
 } from '../lib/adminAiAssistant'
+import { AviEvaluationsCard } from '../components/AviEvaluationsCard'
 
 /**
  * Admin → AI Assistant.
@@ -49,7 +50,7 @@ const MODEL_ROLES: { key: keyof AviSettings; label: string; hint: string }[] = [
   { key: 'model', label: 'Answer model', hint: 'Answers product questions' },
   { key: 'classifierModel', label: 'Classifier model', hint: 'Decides platform vs off-topic' },
   { key: 'reasoningModel', label: 'Escalation model', hint: 'Used for how-to reasoning' },
-  { key: 'judgeModel', label: 'Judge model', hint: 'Scores evaluation runs' },
+  { key: 'judgeModel', label: 'Judge model', hint: 'Scores AI Assistant evaluations with RAGAS' },
 ]
 
 const LIMIT_FIELDS: { key: keyof AviSettings; label: string; hint: string }[] = [
@@ -306,8 +307,7 @@ export function AdminAiAssistantPage() {
           <Card
             title="Knowledge corpus"
             hint="AI Assistant answers only from the platform documentation, generated from the repository and ingested through the normal pipeline."
-            icon={<BookOpen className="size-3.5" />}
-            action={
+            icon={<BookOpen className="size-3.5" />}            action={
               <div className="flex items-center gap-2">
                 <Button
                   size="sm"
@@ -460,6 +460,8 @@ export function AdminAiAssistantPage() {
               )}
             </div>
           </Card>
+
+          <AviEvaluationsCard />
         </div>
       ) : null}
     </PageShell>

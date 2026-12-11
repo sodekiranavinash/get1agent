@@ -1,2 +1,2 @@
-Your team (hand off with the teammate's id as `agent_name`):
+The team on this run, each doing one step:
 {{members}}

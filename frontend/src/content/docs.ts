@@ -147,19 +147,19 @@ export const DOCS: DocGroup[] = [
           },
           {
             kind: 'paragraph',
-            text: 'The composer is at the bottom of the chat column. It holds the target picker, the model picker, Answer mode and Reasoning effort, a Run settings dialog, and the Auto-approve toggle. An agent chat also shows a ring context meter once a conversation grows large.',
+            text: 'The composer is at the bottom of the chat column. It holds the target picker, the model picker (for a workflow it is the host model, plus a Planner picker for a swarm), Answer mode and Reasoning effort, a Run settings dialog, and the Auto-approve toggle. An agent chat also shows a ring context meter once a conversation grows large.',
           },
           {
             kind: 'steps',
             items: [
-              'Open the target picker and choose an agent (or a workflow, grouped under Workflows). A workflow target shows only the picker and applies Answer mode and Reasoning effort to the host agent.',
+              'Open the target picker and choose an agent (or a workflow, grouped under Workflows). For a workflow the model picker sets the host model (the coordinator that also writes the final answer), and a swarm adds a Planner picker for the model that decides the agent steps. Answer mode and Reasoning effort apply to the host agent.',
               'Optionally open Run settings. For an agent this selects knowledge bases, skills, MCP servers and storage files for this run (seeded from the saved config). For a workflow it selects which of your agents run this time.',
               'Choose a model. Platform models are listed, plus any provider keys you stored in the Vault; selecting a Vault key encodes it as vault:<id>:<model>.',
               'Pick Answer mode (Summarize, Normal or Detailed) and Reasoning effort for this run. These override the agent defaults without changing the saved agent.',
               'Toggle Auto-approve off if you want the agent to ask you a question mid-run, or on to let it assume the best option and state it.',
               'Type a question — or tap a starter question on the welcome screen — and send. Watch the run card move through Planning, sub-query groups and numbered todo steps; each tool call shows its name, arguments, response and citation sources.',
               'Read the final answer, rendered in the agent output format (markdown, pretty JSON or plain text). Below it, the Source carousel lists every source by number; inline [n] badges scroll the matching card into view.',
-              'Rate the run with the thumbs under the answer, or open View trace for the full run trace — every stage with its input, output and metadata.',
+              'Rate the run with the thumbs under the answer, or open View trace for the full run trace — every stage with its input, output and metadata. Next to those links the answer names the model it came from: with Auto it reads Auto · model, showing the model the runtime picked for that run.',
             ],
           },
           {
@@ -291,7 +291,7 @@ export const DOCS: DocGroup[] = [
             kind: 'bullets',
             items: [
               'Graph mode is deterministic: the host dispatches its brief to the entry agents, agents run along the wired agent-to-agent edges (independent ones in parallel), then a second host pass synthesises the outputs into the final answer.',
-              'Swarm mode is dynamic: the host is the swarm entry point and hands off to teammates using an injected handoff tool.',
+              'Swarm mode is planned at run time: one planner call splits the question into ordered agent steps, every planned agent actually runs in that order, and the host then synthesises their outputs into the answer. An agent the plan does not need is marked “Not needed”, never left queued. The planner is a model of its own — set it on the Query card (Planner) or override it per run in Chat.',
               'A schedule node can be attached to the Query card’s left side, like an agent schedule.',
             ],
           },
@@ -299,10 +299,10 @@ export const DOCS: DocGroup[] = [
             kind: 'steps',
             items: [
               'Open Workflows in the sidebar (or New workflow on the Dashboard) to start a workflow with just the Query and Output cards.',
-              'Click the Query card to set the host system prompt and model. Switch between graph and swarm with the mode control in the header.',
+              'Click the Query card to set the host system prompt and model, and (for a swarm) the Planner model. Switch between graph and swarm with the mode control in the header.',
               'Drag agents from the left palette onto the canvas, or click one to add it. Every added agent is connected to the host automatically.',
               'Connect agents to each other by dragging between handles to define the execution order (graph mode).',
-              'Use the Inspect tab on the right to select any node. The host exposes its prompt and model; an agent exposes per-node overrides for model, prompt, reasoning, servers and skills.',
+              'Use the Inspect tab on the right to select any node. The host exposes its prompt, model, guardrail and (for a swarm) planner model; an agent exposes per-node overrides for model, prompt, reasoning, servers and skills.',
               'Click Add schedule in the inspector to attach a cron schedule to the Query card.',
               'Press Save, then open the Run tab and type a question in the run composer. The Run/Stop action lives there — the question is typed per run and never saved.',
               'Watch the WorkflowRunTimeline for per-node status, tool calls and timing. When the answer is ready, use View final answer to open the persisted conversation in Chat — that is where the answer renders.',
@@ -312,7 +312,7 @@ export const DOCS: DocGroup[] = [
             kind: 'callout',
             tone: 'info',
             title: 'How transitions read',
-            text: 'In swarm mode an inbound transition reads “Handoff from X”; in graph mode it reads “From X” because it is a batch transition, not a handoff. The graph synthesiser host is never shown as a step.',
+            text: 'The plan card above the timeline lists the ordered steps a swarm will run, with the model that planned them. Each step then reads “Step → agent” with the task it was given; in graph mode a transition reads “From X” because it is a batch transition, not a handoff. The synthesizer host is never shown as a step — its text is the answer.',
           },
           {
             kind: 'callout',
@@ -513,7 +513,7 @@ export const DOCS: DocGroup[] = [
         blocks: [
           {
             kind: 'paragraph',
-            text: 'The MCP Tools page lists the built-in tools that need no setup, then your connected remote servers. Built-ins are Web Search (real-time web results with citations), Code Interpreter (Python in a sandbox, no internet), HTTP Fetch (call a public URL and return the response inline), and Storage (list, read, write and delete the user’s files).',
+            text: 'The MCP Tools page lists the built-in tools that need no setup, then your connected remote servers. Built-ins are Web Search (real-time web results with citations, optionally limited to a published-date range and with domains excluded), Code Interpreter (Python in a sandbox, no internet), HTTP Fetch (call a public URL and return the response inline), and Storage (list, read, write and delete the user’s files).',
           },
           {
             kind: 'paragraph',
@@ -666,7 +666,7 @@ export const DOCS: DocGroup[] = [
         id: 'playground',
         title: 'Playground',
         summary:
-          'Replay a real LLM call, edit the prompt, A/B two models and judge the result.',
+          'Replay a real LLM call, edit the prompt, A/B two models and score the result with RAGAS.',
         blocks: [
           {
             kind: 'paragraph',
@@ -680,7 +680,7 @@ export const DOCS: DocGroup[] = [
               'Edit the prompt: change each message’s role, edit its content, add or remove messages. Content may contain {{variable}} placeholders — a variables panel appears and substitutes values before running.',
               'Choose a model, optionally a second model for an A/B comparison, and set temperature and max tokens.',
               'Click Run. The Outputs panel shows the original trace output beside each replay (and side by side when comparing two models), with latency and token counts.',
-              'Click Judge to score the replay. Supply an optional reference answer to get a correctness score; relevance and faithfulness scores are always returned.',
+              'Click Judge to score the replay with RAGAS — the same scorer the evaluation lab uses. Supply an optional reference answer to add a correctness score; relevance and faithfulness are scored from the answer, and retriever metrics join when contexts are supplied.',
               'Optionally name a dataset and click Save case to turn the last user message and the replay output into a dataset case.',
             ],
           },
@@ -702,44 +702,147 @@ export const DOCS: DocGroup[] = [
       },
       {
         id: 'evaluations',
-        title: 'Evaluations',
+        title: 'Evaluations & testing',
         summary:
-          'Run RAG offline evaluations against a golden dataset and compare runs metric by metric.',
+          'Score a knowledge base with RAGAS, test an agent in code, A/B two models and compare runs.',
         blocks: [
           {
             kind: 'paragraph',
-            text: 'Evaluations measure quality against a golden dataset. A dataset is a list of cases; each case has a question, an optional expected answer and optional expected sources. A run evaluates cases and scores retrieval and generation separately.',
+            text: 'The evaluation lab runs on a golden dataset: a list of cases, each with a question, an optional expected answer, optional expected sources and optional expected tool calls. One dataset can be scored every way, because the lab is four surfaces over the same cases.',
           },
           {
-            kind: 'paragraph',
-            text: 'A run can use one of two tasks. The RAG task calls the real knowledge search and a controlled generator, then scores the retrieved contexts and the answer. The agent task re-runs a saved agent end to end and scores the answer and its tool trajectory.',
+            kind: 'bullets',
+            items: [
+              'Evaluations — RAGAS scoring of a knowledge base: retriever metrics (context recall, context precision, context F1) and generator metrics (faithfulness, answer relevance), plus answer correctness when a case has an expected answer.',
+              'Agent tests — run a saved agent on the dataset and score it entirely in code: tool recall, precision and F1 over the calls it made (arguments and expected results checked), RAGAS’ deterministic tool call accuracy and tool call F1, and answer correctness as token overlap with the expected answer. No model judges another model.',
+              'A/B testing — retrieve once, answer with two models and score both on the same context. One run holds both scorecards, and the report names a winner per metric and per question.',
+              'Compare runs — diff two completed runs metric by metric, whatever produced them.',
+            ],
           },
           {
             kind: 'steps',
             items: [
-              'Open the Datasets tab and click New dataset. Add cases by hand or from a trace; a case can carry expected sources and an expected answer.',
-              'Open a dataset to see its cases and the runs that used it. Use Add cases to append more.',
-              'Click New evaluation (or Run on a dataset) and choose the dataset, the task (RAG or agent) and the knowledge bases or agents to use.',
-              'Start the run. It runs in the background; the page polls until it completes. A run stops before its time budget and marks any remaining cases skipped.',
-              'Open the finished run to see aggregate metrics and per-case detail, including the retrieved contexts, the generated answer and the judge’s reasoning.',
-              'Use the Compare tab to line up two runs and compare their metrics.',
+              'On Evaluations, open Datasets and click New dataset. Append cases with Add cases, or with Add a question on Agent tests to fill in the question and its expected tool calls.',
+              'Open a dataset to see its cases and the runs that used it; a case shows its expected answer, its expected tool calls and a link back to its source trace.',
+              'On Evaluations, click New evaluation and pick the dataset, the mode (RAGAS with answers, or retrieval only) and the knowledge bases. Agent tests take an agent instead, and A/B testing takes two models.',
+              'Start the run. It works in the background and the page polls until it completes; a run stops before its time budget and marks remaining cases skipped.',
+              'Open the finished run to see aggregate metrics and per-case detail: the retrieved contexts, the answer each model gave, the tool calls that ran and any metric that could not be scored.',
+              'For an A/B run, open the report to see both models side by side, then copy it as Markdown.',
             ],
           },
           {
             kind: 'bullets',
             items: [
-              'Retrieval metrics (when expected sources exist): context recall, context precision, hit rate and MRR.',
-              'Generation metrics: faithfulness, context relevance, answer relevance and answer correctness (when an expected answer exists).',
-              'Agent-task runs additionally report tool precision, tool recall, tool F1 and the number of tool calls when expected tools are declared.',
-              'Ground truth is optional per case — a metric lights up only when its inputs are present.',
-              'Limits: 50 datasets, 200 cases per dataset and 20 cases per run.',
+              'RAGAS needs an expected answer for the retriever metrics, so a case without one simply skips them and says so.',
+              'An agent test needs declared tool calls for tool metrics and an expected answer for answer correctness — a case with neither still runs, it just has less to score.',
+              'Argument checks are forgiving: expected arguments must be present on the actual call, an expected result must appear in the actual result, and order is never scored.',
+              'A metric that fails is named on the case rather than shown as a zero; the rest of the run continues.',
+              'Limits: 50 datasets, 200 cases per dataset and 50 cases per run.',
             ],
           },
           {
             kind: 'callout',
             tone: 'info',
-            title: 'Explainable scores',
-            text: 'The per-case artifact keeps the unsupported claims and passage labels behind each score, so you can see why faithfulness or context relevance scored the way it did.',
+            title: 'Repeatable by design',
+            text: 'Agent tests and the deterministic parts of RAGAS run in code, so the same input scores the same every time. Generation metrics are the only place a model is involved, and each one is reported individually.',
+          },
+        ],
+      },
+      {
+        id: 'agent-tests',
+        title: 'Agent tests',
+        summary:
+          'Run a saved agent on a set of questions and score its tool calls and answer in code — no LLM judge.',
+        blocks: [
+          {
+            kind: 'paragraph',
+            text: 'Agent tests are the judge-free half of the lab. Pick a dataset, an agent, and run it: every question is asked end to end, and the result is scored by comparing what the agent actually did against what the case said it should do. Nothing is scored by another model, so a result is cheap, instant to re-run and never drifts.',
+          },
+          {
+            kind: 'steps',
+            items: [
+              'Open Agent tests and choose a dataset on the Questions tab, or create one and add a question with Add a question.',
+              'For each question, list the tool calls you expect: the tool name, the arguments that must be present (as JSON) and, optionally, text the result must contain.',
+              'Add an expected answer if you also want the final answer scored.',
+              'Click New agent test, pick the agent and the dataset, and start the run.',
+              'Open the finished run: every question shows its metrics, the tool calls the agent made and the ones you expected.',
+            ],
+          },
+          {
+            kind: 'bullets',
+            items: [
+              'Tool recall, precision and F1 compare the calls made against the calls expected. Order never matters, and each expected call matches at most one actual call.',
+              'An expected argument must appear on the actual call with an equal value; extra arguments are ignored. An expected result is matched as a substring of the actual result.',
+              'RAGAS’ deterministic tool call accuracy and tool call F1 are added from the same framework — they need no model.',
+              'Answer correctness is token overlap with the expected answer, so it rewards the right facts rather than the same wording.',
+            ],
+          },
+          {
+            kind: 'callout',
+            tone: 'tip',
+            title: 'Write expectations, not transcripts',
+            text: 'State the arguments and the fragment of the result you actually care about. A test that asserts every argument of every call breaks the first time a tool gains an optional field.',
+          },
+        ],
+      },
+      {
+        id: 'ab-testing',
+        title: 'A/B testing',
+        summary:
+          'Compare two generator models on the same questions and the same retrieved context, with a winner per metric.',
+        blocks: [
+          {
+            kind: 'paragraph',
+            text: 'An A/B test answers a different question from Compare: not “which of these two runs is better” but “which model answers better when both see exactly the same context”. So it is one run: the lab retrieves once per question, asks both models, and scores both answers with RAGAS.',
+          },
+          {
+            kind: 'steps',
+            items: [
+              'Open A/B testing and click New A/B test.',
+              'Pick the dataset, the knowledge bases, and the two models to compare.',
+              'Start the run. It works in the background and the report updates while it scores.',
+              'Open the report to see every metric for both models with the difference and which model is ahead, the number of metrics each model won, and a per-question table.',
+              'Use Copy report to take the whole comparison away as Markdown.',
+            ],
+          },
+          {
+            kind: 'bullets',
+            items: [
+              'Retriever metrics are scored once and reported for both models — a difference in context quality would otherwise be blamed on the model.',
+              'Generator metrics (faithfulness, answer relevance and answer correctness) are scored per model, so they are the part the comparison actually decides.',
+              'A model that fails to answer is shown as failed for that question, not as a zero, so one failure cannot silently win the average.',
+            ],
+          },
+          {
+            kind: 'callout',
+            tone: 'info',
+            title: 'Same context or it is not a model comparison',
+            text: 'If you change the prompt, the knowledge bases or the retrieval mode, run Compare instead. A/B holds all of that fixed and varies only the model.',
+          },
+        ],
+      },
+      {
+        id: 'compare',
+        title: 'Compare runs',
+        summary: 'Diff two completed runs metric by metric, whatever produced them.',
+        blocks: [
+          {
+            kind: 'paragraph',
+            text: 'Compare is the lightweight surface: pick two finished runs and see each metric side by side with the change between them. It is the right tool when the difference between the runs is a prompt, a mode, a knowledge base or a different model over different context — anything where the two runs are genuinely separate.',
+          },
+          {
+            kind: 'steps',
+            items: [
+              'Open Compare runs and pick a baseline run and a candidate run.',
+              'Read the metric table: each metric shows both values and the change.',
+            ],
+          },
+          {
+            kind: 'bullets',
+            items: [
+              'Only completed runs are offered, because a run still scoring has numbers that will move.',
+              'Compare reads aggregates; open either run to see per-question results and the stored artifacts.',
+            ],
           },
         ],
       },

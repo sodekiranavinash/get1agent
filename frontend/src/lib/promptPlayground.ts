@@ -35,13 +35,15 @@ export type PlaygroundRunResult = {
   error?: string
 }
 
-export type JudgedMetric = {
-  value: number
-  reasoning?: string
-  claims?: { text: string; supported: boolean }[]
+/**
+ * The playground judge scores a replay with the same RAGAS metrics the
+ * evaluation lab uses. `metrics` holds only what actually ran; `errors` names
+ * every metric RAGAS could not score and why.
+ */
+export type PlaygroundJudgeResult = {
+  metrics: Record<string, { value: number }>
+  errors: Record<string, string>
 }
-
-export type PlaygroundJudgement = Record<string, JudgedMetric>
 
 const VARIABLE_RE = /\{\{\s*([\w.-]+)\s*\}\}/g
 

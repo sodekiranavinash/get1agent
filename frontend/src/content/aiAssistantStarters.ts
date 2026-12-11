@@ -40,6 +40,10 @@ export const AI_ASSISTANT_GENERAL_EXAMPLES: string[] = [
 ]
 
 export const AI_ASSISTANT_ROUTE_EXAMPLES: Record<string, string[]> = {
+  "/ab-testing": [
+    "How do I compare two models on the same questions?",
+    "What does the A/B report show?"
+  ],
   "/agent-builder": [
     "How do I give my agent access to my documents?",
     "Which model should I pick for my agent?",
@@ -54,6 +58,10 @@ export const AI_ASSISTANT_ROUTE_EXAMPLES: Record<string, string[]> = {
     "How do I share one of my agents with someone else?",
     "What happens if I install an agent someone published?"
   ],
+  "/agent-tests": [
+    "How are agent tests scored without an LLM judge?",
+    "How do I set the tool calls a question expects?"
+  ],
   "/chat": [
     "How do I make an agent check with me before it acts?",
     "Where do the citations in an answer come from?",
@@ -66,7 +74,7 @@ export const AI_ASSISTANT_ROUTE_EXAMPLES: Record<string, string[]> = {
   ],
   "/evaluations": [
     "How do I find out whether my agent is actually good?",
-    "What is a judge model?",
+    "What do the RAGAS metrics measure?",
     "How do I build an evaluation dataset from real runs?"
   ],
   "/guardrails": [

@@ -11,7 +11,6 @@ import { usePageQuery } from '../hooks/usePageQuery'
 import { invalidateQuery } from '../lib/query'
 import type { KnowledgeBaseList } from '../lib/knowledgeBases'
 import { EVALS_QUERY_KEY, datasetQueryKey, datasetRunsQueryKey, type EvalDataset, type EvalRun } from '../lib/evals'
-import { CompareTab } from '../components/evals/CompareTab'
 import { DatasetsTab } from '../components/evals/DatasetsTab'
 import { DatasetDetailDialog } from '../components/evals/DatasetDetailDialog'
 import { RunsTab } from '../components/evals/RunsTab'
@@ -19,16 +18,20 @@ import { RunDetailDialog } from '../components/evals/RunDetailDialog'
 import { AddCasesDialog, NewDatasetDialog, NewRunDialog } from '../components/evals/EvalDialogs'
 import { fadeUp, stagger } from '../lib/motion'
 
-type EvalsData = {
+export type EvalsPageData = {
   datasets: EvalDataset[]
   runs: EvalRun[]
   kbs: KnowledgeBaseList['knowledgeBases']
   agents: { agentId: string; name: string }[]
 }
 
-export function EvaluationsPage() {
+/**
+ * Loads what every evaluation surface needs: the Lab-store datasets, the run
+ * history, the caller's knowledge bases and agents.
+ */
+export function useEvalsPageData() {
   const api = useApiClient()
-  const { data, isPending, isError, error, refetch } = usePageQuery<EvalsData>(EVALS_QUERY_KEY, async () => {
+  return usePageQuery<EvalsPageData>(EVALS_QUERY_KEY, async () => {
     const [datasets, runs, kbs, agents] = await Promise.all([
       api.get<{ datasets: EvalDataset[] }>('/v1/evals/datasets'),
       api.get<{ runs: EvalRun[] }>('/v1/evals/runs'),
@@ -42,6 +45,15 @@ export function EvaluationsPage() {
       agents: agents.agents.map((agent) => ({ agentId: agent.id, name: agent.name })),
     }
   })
+}
+
+/**
+ * The RAGAS surface: **Datasets** (the golden questions every surface scores
+ * against) and **Runs** (the RAGAS scorecards). Agent tests, A/B tests and run
+ * comparison live on their own pages.
+ */
+export function EvaluationsPage() {
+  const { data, isPending, isError, error, refetch } = useEvalsPageData()
 
   const [tab, setTab] = useState('datasets')
   const [newDatasetOpen, setNewDatasetOpen] = useState(false)
@@ -83,25 +95,26 @@ export function EvaluationsPage() {
   const kbs = data?.kbs ?? []
   const agents = data?.agents ?? []
 
+  // This page only shows RAGAS runs; agent tests and A/B tests have their own.
+  const ragasRuns = runs.filter((run) => run.config?.mode !== 'code' && run.config?.mode !== 'ab')
+
   const action =
     tab === 'datasets'
       ? { label: 'New dataset', icon: <Plus className="size-3.5" />, onClick: () => setNewDatasetOpen(true) }
-      : tab === 'runs'
-        ? {
-            label: 'New evaluation',
-            icon: <Plus className="size-3.5" />,
-            onClick: () => {
-              setRunDatasetId(datasets[0]?.datasetId)
-              setRunDialogOpen(true)
-            },
-          }
-        : undefined
+      : {
+          label: 'New evaluation',
+          icon: <Plus className="size-3.5" />,
+          onClick: () => {
+            setRunDatasetId(datasets[0]?.datasetId)
+            setRunDialogOpen(true)
+          },
+        }
 
   return (
     <PageShell>
       <PageHeader
         title="Evaluations"
-        description="Run RAG evaluations against golden datasets and compare runs."
+        description="Score a knowledge base with the RAGAS framework — retriever metrics (context recall, precision, F1) and generator metrics (faithfulness, answer relevance) — over a golden dataset."
         badge="Evaluate"
         badgeVariant="info"
         action={action}
@@ -113,7 +126,6 @@ export function EvaluationsPage() {
             <TabsList>
               <TabsTrigger value="datasets">Datasets</TabsTrigger>
               <TabsTrigger value="runs">Runs</TabsTrigger>
-              <TabsTrigger value="compare">Compare</TabsTrigger>
             </TabsList>
 
             <TabsContent value="datasets">
@@ -134,11 +146,7 @@ export function EvaluationsPage() {
             </TabsContent>
 
             <TabsContent value="runs">
-              <RunsTab runs={runs} onOpen={setOpenRunId} onRefresh={refresh} />
-            </TabsContent>
-
-            <TabsContent value="compare">
-              <CompareTab runs={runs} />
+              <RunsTab runs={ragasRuns} onOpen={setOpenRunId} onRefresh={refresh} />
             </TabsContent>
           </Tabs>
         </motion.div>
@@ -153,7 +161,8 @@ export function EvaluationsPage() {
         onAdded={refresh}
       />
       <NewRunDialog
-        key={runDatasetId ?? 'none'}
+        key={`ragas-${runDatasetId ?? 'none'}`}
+        surface="ragas"
         open={runDialogOpen}
         datasets={datasets}
         initialDatasetId={runDatasetId}
@@ -189,7 +198,7 @@ export function EvaluationsPage() {
   )
 }
 
-function EvaluationsSkeleton() {
+export function EvaluationsSkeleton() {
   return (
     <PageShell>
       <div className="mb-5 space-y-2">

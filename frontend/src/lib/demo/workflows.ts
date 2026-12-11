@@ -10,7 +10,7 @@ import { IDS, daysAgo, hoursAgo } from './shared'
 type DemoWorkflowConfig = {
   version: number
   mode: string
-  input: { query: string; prompt: string; model: string }
+  input: { query: string; prompt: string; model: string; plannerModel?: string }
   output: { format: string; instructions: string }
   schedule: { enabled: boolean; cron: string; timezone: string }
   nodes: {
@@ -109,8 +109,9 @@ const supportTriageConfig: DemoWorkflowConfig = {
   input: {
     query: '',
     prompt:
-      'You are the support swarm host. Read the customer message, decide which teammate can resolve it, and hand off. If nobody can, answer from the handbook yourself and flag it for a human.',
+      'You are the support swarm host. Read the customer message, split it into the teammate steps that resolve it, and let the plan decide who runs in what order. Write the final answer from what the teammates return.',
     model: 'mimo-v2.5',
+    plannerModel: 'zai.glm-4.7-flash',
   },
   output: { format: 'markdown', instructions: '' },
   schedule: { enabled: true, cron: '*/30 * * * *', timezone: 'America/New_York' },
@@ -119,7 +120,7 @@ const supportTriageConfig: DemoWorkflowConfig = {
       id: 'input',
       type: 'input',
       position: { x: 0, y: 0 },
-      data: { kind: 'input', query: '', prompt: '', model: 'mimo-v2.5' },
+      data: { kind: 'input', query: '', prompt: '', model: 'mimo-v2.5', plannerModel: 'zai.glm-4.7-flash' },
       draggable: false,
     },
     {
@@ -280,6 +281,7 @@ const supportTriage = {
   agentCount: 1,
   agentIds: [IDS.agentSupport],
   nodeCount: 3,
+  plannerModel: 'zai.glm-4.7-flash',
   schedule: { enabled: true, cron: '*/30 * * * *', timezone: 'America/New_York' },
   verifiedAt: daysAgo(4),
   lastRunAt: daysAgo(1),

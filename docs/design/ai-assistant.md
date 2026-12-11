@@ -59,7 +59,7 @@ questions, TTFT median ms):
 | **Intent classifier** | `zai.glm-4.7-flash` | `AI_ASSISTANT_CLASSIFIER_MODEL` | Lowest-variance latency (230–423 ms), already your `AGENT_PLANNER_MODEL` + `CUSTOM_TOOLS_GENERATOR_MODEL`, reliable JSON. `ministral-3-8b` is no faster (305 ms). |
 | **Answer agent** | `nvidia.nemotron-nano-3-30b` | `AI_ASSISTANT_MODEL` | Fastest first token by ~100 ms and answered all four questions correctly — the single biggest perceived-speed lever. |
 | **Escalation** (only "how do I build X" reasoning questions) | `deepseek.v3.2` | `AI_ASSISTANT_REASONING_MODEL` | Cheapest of the strong reasoners; used only when the classifier says `how_to` + reasoning. |
-| **Evaluations judge** | `amazon.nova-2-lite-v1:0` | `AI_ASSISTANT_JUDGE_MODEL` | Already your `EVAL_JUDGE_MODEL`; 1M context for long rubrics. Never the same model as the one being judged. |
+| **RAGAS judge** (evaluations) | `global.amazon.nova-2-lite-v1:0` | `AI_ASSISTANT_JUDGE_MODEL` | 1M context and already the platform's eval model; never the model under test. The `global.` inference profile is required — the bare foundation-model id is not invocable on-demand. RAGAS calls it for faithfulness, answer relevance and context precision. |
 
 All four are user-selectable on the admin page; `AI_ASSISTANT_MODEL` et al. remain the
 defaults.
@@ -140,7 +140,7 @@ backend/
   services/admin/admin-console/
     src/ai-assistant.py                          ← admin routes: /v1/admin/ai-assistant/* (new module, imported by handler.py)
   packages/data/repositories/
-    ai-assistant.py                              ← AviChat metadata, AiAssistantFeedback, AviEvalReport
+    ai-assistant.py                              ← AICHAT metadata, AIFEEDBACK, AIEVAL (run + case results)
 
 frontend/src/
   components/ai-assistant/                       ← the widget (self-contained)
@@ -365,7 +365,7 @@ the exact wait, never an error toast.
 | Conversation metadata | DynamoDB `USER#<userId>` / **`AICHAT#<id>`** | New prefix; **separate from `CHAT#`**, so AI Assistant never appears in the agent chat sidebar. Projected on `byUser` for the admin page. |
 | **Feedback** | DynamoDB `USER#<userId>` / **`AIFEEDBACK#<runId>`** | New item with new fields: `value` (up/down), `comment`, `categories[]`, `conversationId`, `messageId`, `question`, `answerPreview`, `sourcesUsed[]`, `routeClicked`, `model`, `classifierKind`, `latencyMs`, `tokensIn/out`, `costUsd`, `createdAt`, `updatedAt` |
 | Traces | S3 `traces/ai-assistant/<runId>.json` + small DynamoDB index item | Admin-only; filterable in the Traces surface without mixing with agent traces |
-| Evals | Existing eval repos, `kind="ai-assistant"` | Per-case AI Assistant metrics (§10) |
+| Evals | DynamoDB `USER#platform` / **`AIEVAL#<runId>`** + `AIEVAL#<runId>#CASE#<caseId>`; artifact in S3 | RAGAS (faithfulness, answer relevance, context precision) + route/fact/refusal checks (§10) |
 
 New repository module `data/repositories/ai-assistant.py` holds all three entities, with
 the key builders alongside the others in `data/keys.py`.
@@ -403,10 +403,12 @@ the key builders alongside the others in `data/keys.py`.
   (guests), thumbs up/down ratio, top unanswered questions.
 
 Implementation: **CloudWatch EMF** via the existing `_emit_feedback_metric`
-pattern (no extra API calls), one namespace `get1agent/ai-assistant`, plus an
-`AviEvalReport` item per eval run. Evaluation runs are launched from the admin
-page and executed by the **existing evaluations worker** — AI Assistant is registered as
-an eval target with `kind="ai-assistant"`, so no new evaluation engine is built.
+pattern (no extra API calls), one namespace `get1agent/ai-assistant`. Evaluation
+runs are launched from the admin page and executed by the **evaluation worker in
+user-api** (which bundles RAGAS): the admin creates the run under the reserved
+`platform` scope, the worker asks the assistant for one internal `eval-turn` per
+case and scores the answer with RAGAS plus the deterministic route/fact/refusal
+checks.
 
 ### 10.3 Traces
 

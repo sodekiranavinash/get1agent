@@ -1,6 +1,21 @@
 {
-  "count": 47,
+  "count": 50,
   "documents": [
+    {
+      "audience": "user",
+      "chars": 1597,
+      "fileName": "ab-testing.md",
+      "group": "Labs",
+      "hash": "23667416b6ba740e",
+      "id": "ab-testing",
+      "route": "/ab-testing",
+      "source": "docs",
+      "tags": [
+        "docs",
+        "labs"
+      ],
+      "title": "A/B testing"
+    },
     {
       "audience": "user",
       "chars": 2510,
@@ -30,6 +45,21 @@
         "resources"
       ],
       "title": "Agent skills"
+    },
+    {
+      "audience": "user",
+      "chars": 1930,
+      "fileName": "agent-tests.md",
+      "group": "Labs",
+      "hash": "f92c7161f7b16039",
+      "id": "agent-tests",
+      "route": "/agent-tests",
+      "source": "docs",
+      "tags": [
+        "docs",
+        "labs"
+      ],
+      "title": "Agent tests"
     },
     {
       "audience": "user",
@@ -66,10 +96,10 @@
     },
     {
       "audience": "public",
-      "chars": 3004,
+      "chars": 3359,
       "fileName": "chat.md",
       "group": "Getting started",
-      "hash": "e5a9f90609cda46e",
+      "hash": "9e45288f116236ed",
       "id": "chat",
       "route": "/chat",
       "source": "docs",
@@ -78,6 +108,21 @@
         "start"
       ],
       "title": "Chat"
+    },
+    {
+      "audience": "user",
+      "chars": 847,
+      "fileName": "compare.md",
+      "group": "Labs",
+      "hash": "64cf3819cfc50b66",
+      "id": "compare",
+      "route": "/compare",
+      "source": "docs",
+      "tags": [
+        "docs",
+        "labs"
+      ],
+      "title": "Compare runs"
     },
     {
       "audience": "public",
@@ -111,10 +156,10 @@
     },
     {
       "audience": "user",
-      "chars": 2221,
+      "chars": 3276,
       "fileName": "evaluations.md",
       "group": "Labs",
-      "hash": "d24c4b1c9a1235a0",
+      "hash": "4306c91514af62db",
       "id": "evaluations",
       "route": "/evaluations",
       "source": "docs",
@@ -122,7 +167,7 @@
         "docs",
         "labs"
       ],
-      "title": "Evaluations"
+      "title": "Evaluations & testing"
     },
     {
       "audience": "user",
@@ -269,10 +314,10 @@
     },
     {
       "audience": "user",
-      "chars": 3852,
+      "chars": 4306,
       "fileName": "feature-index.md",
       "group": "Features",
-      "hash": "224462e59d8282b5",
+      "hash": "5be76de8812fd63c",
       "id": "feature-index",
       "route": "/dashboard",
       "source": "navigation",
@@ -347,10 +392,10 @@
     },
     {
       "audience": "user",
-      "chars": 1873,
+      "chars": 1945,
       "fileName": "mcp-tools.md",
       "group": "Resources",
-      "hash": "d3e734c1aa7fdfc7",
+      "hash": "e41ce4b4ef52a28d",
       "id": "mcp-tools",
       "route": "/tools",
       "source": "docs",
@@ -396,10 +441,10 @@
     },
     {
       "audience": "user",
-      "chars": 1794,
+      "chars": 1929,
       "fileName": "playground.md",
       "group": "Labs",
-      "hash": "018ecfeb53709b10",
+      "hash": "58069b290895bba5",
       "id": "playground",
       "route": "/playground",
       "source": "docs",
@@ -710,10 +755,10 @@
     },
     {
       "audience": "user",
-      "chars": 2510,
+      "chars": 3020,
       "fileName": "workflow-builder.md",
       "group": "Build",
-      "hash": "7df3ca4e61bd5d54",
+      "hash": "f9b8e4aebb110a78",
       "id": "workflow-builder",
       "route": "/workflow-builder",
       "source": "docs",

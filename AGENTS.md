@@ -70,11 +70,20 @@ Each app keeps its Lambda entry point as `handler.py` at the app root and the
 rest of its code in `src/`; the `Makefile` copies `handler.py`, `src/`, the
 shared modules it uses, **and all third-party dependencies** to the zip root and zips it.
 
+**Keep package metadata in the zip.** The Makefiles delete `RECORD` from every
+`*.dist-info` but keep the rest of the directory: several libraries resolve their
+own version with `importlib.metadata.version(...)` **at import time** (LangChain's
+HTTP layer does it for `httpx2`, which RAGAS reaches through
+`langchain_openai` → `openai`). Stripping `.dist-info` entirely made the packaged
+RAGAS import fail with `PackageNotFoundError: httpx2` while every host test passed,
+because a venv always has the metadata. `user-api` and `ai-assistant` assert it at
+build time.
+
 **Dependencies are defined per Lambda in `pyproject.toml`** and installed via `uv sync` at build time:
 
 | Lambda | Key Dependencies |
 |---|---|
-| `user-api` | `python-dateutil`, `tzdata`, `redis` |
+| `user-api` | `python-dateutil`, `tzdata`, `redis`, `ragas` + `langchain-aws` (the eval lab; trimmed bundle, see "Evaluation lab") |
 | `knowledge-mcp` | `awslabs.mcp-lambda-handler`, `boto3`, `python-dateutil`, `tzdata`, `redis` (the exact cache, the semantic cache and the Bedrock token bucket all use Redis when `REDIS_URL` is set) |
 | `code-interpreter`, `http-fetch`, `storage`, `mcp-connections`, `browser` | `awslabs.mcp-lambda-handler`, `boto3`, `python-dateutil`, `tzdata` |
 | `custom-tools` | `awslabs.mcp-lambda-handler`, `boto3`, `python-dateutil`, `tzdata`, `redis`, `requests`, `beautifulsoup4` (the last two mirror the AgentCore sandbox so `CUSTOM_TOOLS_MODE=local` behaves like prod; `lxml` is intentionally omitted — its native wheel isn't portable, so tools parse HTML with `BeautifulSoup(..., "html.parser")`) |
@@ -100,7 +109,7 @@ excluded from the Lambda build.
 prompts/agent/         agent runtime: system-prompt blocks, planner, router, HITL
 prompts/workflow/      multi-agent host / member orchestration
 prompts/ai-assistant/  the in-product assistant: rules, scaffolds, classifier
-prompts/evals/         LLM-judge rubrics
+prompts/evals/         the RAG answer generator (RAGAS itself brings its own)
 prompts/ingestion/     knowledge-graph extraction
 prompts/custom-tools/  MCP tool generator
 prompts/vault/         provider connectivity probe
@@ -184,7 +193,8 @@ chunks or postings in DynamoDB.
 | AI Assistant conversation | `USER#<userId>` | `AICHAT#<id>` | `byUser` (`AICHAT#<updatedAt>#<id>`) |
 | AI Assistant feedback | `USER#<userId>` | `AIFEEDBACK#<runId>` | — |
 | AI Assistant trace index | `USER#<userId>` | `AITRACE#<traceId>` | `byUser`; TTL 90d |
-| AI Assistant eval run | `USER#<userId>` | `AIEVAL#<runId>` | `byUser` |
+| AI Assistant eval run | `USER#<userId>` | `AIEVAL#<runId>` | `byUser`; `platform` scope for admin runs |
+| AI Assistant eval case | `USER#<userId>` | `AIEVAL#<runId>#CASE#<caseId>` | — (small metrics + checks; artifact in S3) |
 | AI Assistant rate window | `RATE#ai-assistant:<kind>#<bucket>` | `W#<window>` | — (TTL; per-IP-hash or per-user counter; DynamoDB fallback) |
 | AI Assistant settings | `PLATFORM#SETTINGS` | `#AI_ASSISTANT` | — (kill switch, models, limits) |
 
@@ -253,7 +263,8 @@ mcp/<userId>/<connId>/tools.json                  cached remote MCP tool schemas
 conversations/<userId>/<conversationId>.json      chat/builder transcript (all turns)
 custom/<userId>/<slug>/<toolName>.py              user-defined MCP tool source (Playground)
 playground/<userId>/<sessionId>.json               Playground build-chat transcript (messages + proposals)
-evals/<userId>/<runId>/<caseId>.json               eval case artifact (contexts, answer, judge reasoning)
+evals/<userId>/<runId>/<caseId>.json               eval case artifact (contexts, answers, tool calls, per-metric errors)
+evals/ai-assistant/<runId>/<caseId>.json           AI Assistant eval case (answer, passages, checks)
 storage/<userId>/<fileId>/<fileName>              standalone user files (not ingested)
 ```
 
@@ -555,8 +566,9 @@ a request.
   `lambda_routes`). This is volumetric protection **before** Lambda; per-user
   fairness is `core.ratelimit` (Redis GCRA, DynamoDB fallback) — see "Rate
   limiting (Redis GCRA + DynamoDB fallback)".
-- **Not cached:** the Playground, Evaluations/judges, and anything with tool
-  calls or side effects — Labs must show fresh, uncached output.
+- **Not cached:** the Playground and the evaluation lab (RAGAS, agent tests,
+  A/B), plus anything with tool calls or side effects — Labs must show fresh,
+  uncached output.
 
 ### Rate limiting (Redis GCRA + DynamoDB fallback)
 
@@ -675,13 +687,22 @@ each.
 - The gateway invokes the connector with **its own role**
   (`bedrock-agentcore:InvokeWebSearch` on
   `arn:aws:bedrock-agentcore:<region>:aws:tool/web-search.v1`); callers only need
-  `bedrock-agentcore:InvokeGateway`. The tool takes `query` (≤200 chars) and
-  `maxResults` (1–25), plus an optional `filters` domain denylist.
+  `bedrock-agentcore:InvokeGateway`. The tool takes `query` (≤200 chars),
+  `maxResults` (1–25) and request-level `filters` (connector **1.2.0+**, which
+  the Terraform target pins): `domainFilter.include/exclude` and
+  **`publishedDateFilter.from/to`** — inclusive ISO-8601 UTC bounds, where a
+  date-only `to` covers that whole day.
 - The agent runtime registers a single **`web-search`** Strands tool from
   `WEB_SEARCH_GATEWAY_TOOL` (default `web-search___WebSearch`), maps
-  `maxResults`/`excludeDomains` onto the connector input and calls it through its
-  gateway (`WEB_SEARCH_GATEWAY_URL`). Source numbering and the chat source
-  carousel are unchanged (`results[]` → `_extract_sources`).
+  `maxResults`/`excludeDomains`/`publishedAfter`/`publishedBefore` onto the
+  connector input (`agentflow/tools.py:_web_search_args`) and calls it through
+  its gateway (`WEB_SEARCH_GATEWAY_URL`). The date bounds are validated before
+  the call — a malformed value or a reversed range comes back to the model as a
+  correctable `invalid_request`, never a connector `ValidationException` — and
+  the tool description tells the model to use them for "latest / this week /
+  since…" questions, because results are ranked by relevance, not recency.
+  Sources carry the provider's `publishedAt` (`results[].publishedAt`) through
+  `_extract_sources` to the chat source card, which shows it beside the site.
 - **No fallback:** the connector is only reachable through the gateway. When no
   web-search gateway URL is configured (locally, the AgentCore Gateway is not
   emulated in Floci) the `web-search` tool is simply not offered.
@@ -958,9 +979,28 @@ each.
   dispatches (its brief becomes the entry agents' input), agents run along the
   wired agent→agent edges (independent ones in parallel), then a second host pass
   synthesizes their outputs into the final answer (Strands `Graph`). *Swarm* is
-  dynamic: the host is the swarm entry point and hands off to teammates with the
-  injected `handoff_to_agent` tool (Strands `Swarm`). The runtime wraps both
-  frameworks and normalizes their `multiagent_*` events — **no A2A**.
+  planned at run time (`backend/agents/workflow/swarm.py`): one tool-free planner
+  call (`AGENT_PLANNER_MODEL`, prompt `workflow/plan.md`) turns the request into
+  ordered `(agent, task)` steps — the planner is a **model of its own**, set per
+  workflow in the host inspector ("Planner", saved as
+  `config.input.plannerModel`) and overridable per run from the chat composer's
+  **Planner** picker (`plannerModel` in the payload); empty means the platform
+  planner model. The plan frame carries the resolved model, so the run card's
+  **Plan** card reads "by <model>" — the runtime executes **every** planned step
+  itself (streaming each as a node, handing the plan brief forward as the
+  handoff message, and feeding earlier outputs into later prompts), and a
+  synthesizer pass writes the answer from their outputs. An agent the plan does
+  not need is emitted as `node.skipped` ("Not needed") — never left "Queued" —
+  and a planner failure falls back to running **every** teammate once in declared
+  order, never fewer. So the host can no longer answer from its own memory
+  without dispatching: the planner/synthesizer nodes teach nothing directly to
+  the user, and the answer is always the synthesizer's text. Graph runs are
+  normalized from Strands' `multiagent_*` events (`Graph`); the planned swarm
+  emits the same frames itself — **no A2A**, no Strands `Swarm`, no
+  `handoff_to_agent`. Swarm runs are continuous (plan → execute → synthesize), so
+  `ask_user`/human-in-the-loop applies to graph workflows; the answer node's text
+  is still cleared around its tool calls, because text written before or after
+  one ("I'll check your resume…") is narration, not the answer.
 - **Per-node overrides.** An agent node may override `model`, `prompt`,
   `reasoning`, `servers` and `skillIds` for that workflow only (stored in
   `node.data.overrides`, merged over the agent's config at run time); everything
@@ -969,17 +1009,20 @@ each.
   with a **left agent palette** (drag an agent onto the canvas, or click to add),
   a **centre canvas** with permanent Input/Output nodes plus draggable,
   connectable agent cards, and a **right panel** with two tabs: **Inspect**
-  (click the host card for its prompt/model, or an agent card for its
-  model/prompt/knowledge/MCP servers/skills with per-node overrides) and **Run**
+  (click the host card for its prompt/model, its swarm **Planner** model and its
+  guardrail, or an agent card for its model/prompt/knowledge/MCP servers/skills
+  with per-node overrides) and **Run**
   (**a run composer where the question is typed per run** — the Run/Stop action
   lives here, not in the header — above the live `WorkflowRunTimeline`;
   per-node status, tool calls and timing; agent text is **never** rendered, and
   neither is the final answer). Nodes are named by agent,
-  not id (only genuinely duplicated names get a ` #n` suffix); in **swarm** mode
-  an inbound transition reads "Handoff from X", in **graph** mode it reads
-  "From X" (a batch transition, not a handoff). The graph synthesizer host is
-  never a step — it is excluded, so there is no second "Host" card and no answer
-  trapped in a dropdown. Once the answer is ready a **View final answer** action
+  not id (only genuinely duplicated names get a ` #n` suffix); a **swarm** run
+  also shows a **Plan** card above the rail (the ordered agent + task steps) and
+  each transition reads "Step → agent", while **graph** mode reads "From X"
+  (a batch transition, not a handoff). A teammate the plan does not need shows
+  as "Not needed", never "Queued". The synthesizer host is never a step — it is
+  excluded, so there is no second "Host" card and no answer trapped in a
+  dropdown. Once the answer is ready a **View final answer** action
   opens the persisted conversation in the chat screen (the runtime creates one
   per builder run), which is where the answer renders. Edits autosave to
   localStorage; Save writes the config. `WorkflowStorePage` lists workflows.
@@ -990,8 +1033,10 @@ each.
   produced a turn.
 - The runtime lives in **`backend/agents/workflow/`** (sibling to `agentflow`):
   `store.py` loads the workflow and resolves node agents, `build.py` builds one
-  Strands `Agent` per node and assembles the `Graph`/`Swarm`, `events.py`
-  normalizes the multi-agent events, `run.py` streams them and persists the turn
+  Strands `Agent` per node and assembles the `Graph` (or the planner/members/
+  synthesizer bundle a swarm uses), `events.py` normalizes the graph events,
+  `swarm.py` plans and executes a swarm (planner → steps → synthesis), and
+  `run.py` streams both and persists the turn
   (reusing `agentflow`'s model/tool/prompt/session/conversation/observability
   helpers — one shared citation counter spans every node). **Only the
   final-answer host streams its text** to the client (so the answer types out in
@@ -1130,12 +1175,12 @@ docs** — it has its own space on purpose.
   default (`userPerBurst` 0 disables a window). These live in
   `ai_assistant_settings` and are editable at `/admin/ai-assistant`.
 - **Admin page** `/admin/ai-assistant` (routes `GET|POST /v1/admin/ai-assistant`, plus owner-scoped
-  `/feedback`, `/traces`, `/conversations`, `/evaluations` and
+  `/feedback`, `/traces`, `/conversations`, platform-scoped `/evaluations`, and
   `GET|POST /knowledge` + `POST /knowledge/reingest` in
   `backend/services/admin/admin-console/src/ai_assistant.py`): the kill switch, the four
-  model pickers with their measured latency, the limits, feedback, traces and the
-  corpus status. Settings live on `PLATFORM#SETTINGS` / `#AI_ASSISTANT`, cached 30 s, so a
-  change applies without a redeploy.
+  model pickers with their measured latency, the limits, feedback, traces, the
+  evaluation card and the corpus status. Settings live on `PLATFORM#SETTINGS` /
+  `#AI_ASSISTANT`, cached 30 s, so a change applies without a redeploy.
   - **Re-ingest** starts the **same ingestion state machine** the S3 → EventBridge →
     SQS dispatcher starts, with the same input shape (`userId`/`knowledgeBaseId`/
     `documentId`/`fileName`/`s3Key`/`contentHash`), so the button and a real
@@ -1145,10 +1190,47 @@ docs** — it has its own space on purpose.
     Execution names carry a fresh token per click, because a STANDARD state machine
     **ignores a repeated name for 90 days** — reusing one would silently no-op.
     `{documentId}` targets a single document; omitting it re-ingests the corpus.
-- **Evaluations** are a committed set of 81 cases
-  (`backend/ai-assistant/tools/eval/ai-assistant-eval.jsonl`) across six kinds — answerable, find,
-  refuse, boundary, unknown, multiturn — each naming the page a correct answer must
-  cite, and validated against the real route table at generation time.
+- **Evaluations are RAGAS-scored and run from the admin page.** The set is a
+  committed **84 cases** (`backend/ai-assistant/tools/eval/ai-assistant-eval.jsonl`)
+  across six kinds — answerable, find, refuse, boundary, unknown, multiturn — each
+  naming the page a correct answer must cite, validated against the real route
+  table at generation time.
+  - **Who runs it.** `POST /v1/admin/ai-assistant/evaluations` creates the run
+    under the **reserved `platform` scope** (`USER#platform` / `AIEVAL#<runId>`;
+    the picker's `judgeModel` is the RAGAS judge — a `global.` inference profile,
+    because the bare `amazon.nova-2-lite-v1:0` id is not invocable on-demand; the
+    settings layer maps a stored bare id to the profile) and fires the evaluation
+    worker in **user-api** — which already bundles RAGAS — as a background
+    invocation. Runs are platform work, so every admin sees one history, and only
+    one may be in flight. `GET /…/evaluations`, `GET /…/evaluations/{runId}`,
+    `GET /…/evaluations/{runId}/cases/{caseId}` and `DELETE /…/evaluations/{runId}`
+    are the console's side.
+  - **How a case runs.** The worker calls the assistant's own Lambda with the
+    internal `eval-turn` action (a direct invoke; the handler only honours an
+    action when the event has **no** `requestContext`, so no public route can
+    reach it). That runs the real `run_turn` engine — classifier, retrieval,
+    tools, prompt — with `surface="eval"`, no rate limit and no persistence, and
+    returns the answer, the full retrieved passages, the sources and the intent.
+  - **How it scores.** RAGAS in user-api (`src/evals/ai_assistant_eval.py`):
+    `faithfulness`, `answer_relevance` and `context_precision` **without a
+    reference** (the set declares facts and a page, not a ground-truth
+    sentence), plus `answer_correctness` when a case carries an expected answer.
+    Deterministic **precision / recall / F1** runs beside it, with no model call:
+    `retrieval_precision/recall/f1` treat a passage as relevant when its route is
+    the page the case expects (recall is 1/0 for the one expected page, precision
+    is what fraction of what came back was on-target), and
+    `answer_precision/recall/f1` are token overlap against an expected answer
+    when one exists. On top: `route_accuracy` (did it cite the page),
+    `fact_coverage` (are the documented facts present), `refusal_accuracy` (did
+    it decline arithmetic/general/unsafe asks) and `pass_rate`.
+  - **Batching.** Each invocation spends up to `EVAL_RUN_BUDGET_SECONDS` and
+    re-invokes itself with the next index (`nextIndex` on the run), so a full
+    run finishes without any single Lambda call nearing its timeout. Case
+    results are one small item each (`AIEVAL#<runId>#CASE#<caseId>`); the answer,
+    passages and per-metric errors are one S3 artifact
+    (`evals/ai-assistant/<runId>/<caseId>.json`). Env:
+    `AI_ASSISTANT_FUNCTION` (or `AI_ASSISTANT_URL` for the local bridge),
+    `EVAL_AI_ASSISTANT_MAX_CASES`, `EVAL_AI_ASSISTANT_TIMEOUT_SECONDS`.
 - **Metrics** use CloudWatch EMF under `get1agent/ai-assistant` (`ai-assistant/metrics.py`), and cost
   is attributed through `core.usage` so AI Assistant's numbers match billing.
 - **Infra**: one `module "ai_assistant"` in
@@ -1158,15 +1240,22 @@ docs** — it has its own space on purpose.
   group. There is **no Function URL, no session secret, no control plane and no
   MicroVM/ECR module**. Build the zip with `make -C backend/ai-assistant package`.
 - **Local**: AI Assistant runs **in the Floci stack** as the `ai-assistant` compose
-  service — `make floci`/`floci-up` starts it, `make floci-reload` rebuilds it
-  after code changes, `make ai-assistant-logs` follows it, `make floci-down` stops
-  it — serving `backend/ai-assistant/main.py` on `:8091`. That is a small ASGI
+  service — `make floci`/`floci-up` **builds and starts** it (`up -d --build`, so
+  the image can never be stale: it bakes `main.py`, `handler.py`, `src` and
+  `packages`), `make floci-reload` rebuilds only what changed, `make
+  ai-assistant-logs` follows it, and `make floci-down` stops it — serving
+  `backend/ai-assistant/main.py` on `:8091`. That is a small ASGI
   server that **calls the same `handler.lambda_handler`** production runs, by
   synthesising the API Gateway payload-format-2.0 event the handler already
   expects. It is the local stand-in for API Gateway, so it also owns the
   authorizer: it verifies the browser's Auth0 token itself (`src/local_auth.py`,
   stdlib-only RS256 + JWKS) and rejects an unverifiable one with a `401` — the
   check moves, it is never removed, and a `userId` in the body is still ignored.
+  The server also exposes **`POST /internal/invoke`**, the local stand-in for the
+  direct Lambda invoke the AI Assistant evaluation worker makes: the same
+  `handler.lambda_handler`, given the same action payload, which the handler
+  accepts precisely because a direct-invoke event has no `requestContext`. It is
+  loopback-only dev plumbing, not a deployed route.
   Guests need no setup. It is containerised (`Dockerfile.dev`, Linux, from the
   committed `uv.lock`) because the Lambda zip is built from the host's wheels and
   a Mac's are macOS binaries that a Linux Lambda container cannot import; its port
@@ -1237,9 +1326,14 @@ docs** — it has its own space on purpose.
   front (not by handing a live `ModelRouter` to the agent) so the chosen id is
   streamed (`run.started.auto.selected`), the right context window drives the
   meter/summarizer, and the correct price is charged. A workflow makes **one**
-  decision per run, applied to the host and every `auto` member. Routing is
-  best-effort and **fails open** to `DEFAULT_MODEL`, and it never applies to a
-  Vault-provider run (provider models are free-form). Knobs:
+  decision per run, applied to the host and every `auto` member. A request that
+  needs several sources combined, a numeric comparison/conversion, or a
+  recommendation the user will act on (salary, negotiation, hiring, legal,
+  medical, financial) is treated as multi-step reasoning and may not be routed
+  to a model whose profile lists that as a weakness, however short the input is
+  (`agent/router.md`). Routing is best-effort and **fails open** to
+  `DEFAULT_MODEL`, and it never applies to a Vault-provider run (provider models
+  are free-form). Knobs:
   `AGENT_MODEL_ROUTING` (default on), `AGENT_ROUTER_MODEL`,
   `AGENT_ROUTER_TIMEOUT_SECONDS` (20) and `AGENT_ROUTER_POLICY`. `auto` is
   accepted by `user-api` only on the platform branch (`PLATFORM_AGENT_MODELS`)
@@ -1288,10 +1382,10 @@ docs** — it has its own space on purpose.
   tool row. A paused run **is** persisted with `status: awaiting_input` (so the
   question survives a reload) and the resume sends `resumeRunId` so its completed
   turn **replaces** that turn (`append_turn(replace_run_id=...)`) — no duplicate.
-  Multi-agent workflows get the same tool on the **host** (swarm entry /
-  graph synthesizer); `workflow/events.py` maps `multiagent_node_interrupt` to the
-  same `question` frame. The builder, workflow builder and automation never set
-  `humanInLoop`, so their flows stay continuous.
+  Multi-agent workflows get the same tool on the **graph** host (dispatcher and
+  synthesizer) — a planned swarm runs continuously; `workflow/events.py` maps
+  `multiagent_node_interrupt` to the same `question` frame. The builder, workflow
+  builder and automation never set `humanInLoop`, so their flows stay continuous.
 - **Attachments.** The agent's input card attaches Storage files by id
   (`config.input.fileIds`). Files are **never** saved as content on the agent and
   never sent to the model directly: at invocation the runtime looks each id up in
@@ -1321,6 +1415,18 @@ docs** — it has its own space on purpose.
   Measured live: identical ≈1.0, a close paraphrase ≈0.76, a same-shaped *different*
   fact ≈0.56, unrelated ≈0.35, so the default stays high (near-identical only) and
   `MEMORY_DUPLICATE_SCORE` tunes it without a deploy.
+- **Injection is relevance-bounded and visible.** The store runs with a cosine
+  floor (`AGENT_MEMORY_MIN_SCORE`, 0.5; over-fetch ×2 so a floor cannot starve
+  the block) and injects at most `AGENT_MEMORY_MAX_ENTRIES` (3) records per model
+  call, each capped at `AGENT_MEMORY_ENTRY_MAX_CHARS` (600). A plain top-k on a
+  small user-scoped store always returns *something* — a dog's name, favourite
+  colours and a Fibonacci sequence were the five nearest records for a salary
+  question, and a weakly-routed model answered with them. The run also streams a
+  `memory` frame (`{count, entries:[{text, score, store}]}`) so the run card shows
+  exactly what was injected; before this, a model reciting a stored preference
+  was indistinguishable from a hallucination. Memory answers **only** questions
+  about the user (`agent/grounding.md`, `agent/memory.use.md`): it is context,
+  never evidence for a document/company/third-party fact, and it is never cited.
 - **Context management.** Every run restores the conversation's message history
   from the session and passes the **full text history** (user/assistant turns,
   capped to the last `AGENT_PLANNER_HISTORY_TURNS` = 6 turns) to the planner so
@@ -1330,8 +1436,12 @@ docs** — it has its own space on purpose.
   `AGENT_TOOL_RESULT_MAX_CHARS` (1500) and the last
   `AGENT_TOOL_RESULT_KEEP_FULL` (2) results are capped at the larger
   `AGENT_TOOL_RESULT_RECENT_CHARS` (6000) — knowledge results are exempt, and the
-  session/transcript keep the full data. Capping the recent results is what stops
-  one huge payload (a full-text web search, an `http-fetch` page) from flooding
+  session/transcript keep the full data. Computed results (`code-interpreter`)
+  keep a much larger budget (`AGENT_TOOL_RESULT_NUMERIC_CHARS`, 12000): the
+  number an answer needs sits at the end of the payload, and clipping it left the
+  model with no evidence while the (uncapped) memory block still looked like one.
+  Capping the recent results is what stops one huge payload (a full-text web
+  search, an `http-fetch` page) from flooding
   the context in a single turn. The agent uses Strands `SummarizingConversationManager` with proactive
   compression (`AGENT_CONTEXT_COMPRESSION_THRESHOLD`, default 0.9) so the run
   that crosses the limit **still completes** instead of erroring — no
@@ -1359,10 +1469,12 @@ docs** — it has its own space on purpose.
   (`execution_input`). A planner failure is non-fatal.
   Disable with `AGENT_PLANNER_ENABLED=false`.
 - Streaming events are normalized in `agentflow/events.py` to
-  `run.started|skills|plan.started|plan|text|tool.start|tool.input|
+  `run.started|skills|memory|plan.started|plan|text|tool.start|tool.input|
   tool.stream|tool.result|run.completed|run.error`. The `skills` frame lists the
   skills folded into the system prompt (`[{id, name}]`) so the run card can show
-  a "Skills" strip — skills themselves are never tool calls. Internal reasoning/thinking
+  a "Skills" strip — skills themselves are never tool calls. The `memory` frame
+  lists the memory records injected into this run (`[{text, score, store}]`) so
+  the run card can show a "Memory" strip. Internal reasoning/thinking
   (`reasoningText`) is **dropped** — it is never emitted to the client, and the
   system prompt tells the agent to return only the final answer. A `tool.result`
   also carries `sources` — citation links extracted from the tool payload
@@ -1370,7 +1482,11 @@ docs** — it has its own space on purpose.
   result's sources are tagged with a **run-global `index`** (`tools.py`
   `_number_sources`), the system prompt tells the model to cite them inline as
   `[n]`, and the UI shows the same number in the sources panel (clicking a
-  citation scrolls to its source). A `tool.result` also carries `cache` when the
+  citation scrolls to its source). Text frames pass through
+  `agentflow/citations.py` first: a `[n]` outside `1..sources` and any
+  `[memory]`/`[user_memory]` tag are dropped (a marker split across chunks is
+  held back until complete), because an invented number would otherwise link a
+  fabricated claim to a real source. A `tool.result` also carries `cache` when the
   payload reports it (`knowledge-mcp` stamps `meta.cache`): `{hit, kind, backend,
   similarity?}`, which the run timeline renders as a cache badge on the tool row
   (see "Caching (embeddings + knowledge search)"). The model builds
@@ -1405,8 +1521,11 @@ docs** — it has its own space on purpose.
   before a tool call is
   treated as narration and dropped, so only the final answer shows. The agent
   and model pickers are clickable popovers (not dropdowns, and they open upward);
-  a workflow target shows only the target picker (no per-agent-model chip), and
-  the composer shows no "Streaming…" status text. Every target has **Answer
+  a workflow target has the **host model** picker (it applies to the host —
+  dispatch and final synthesis — and a concrete pick beats both the saved host
+  model and automatic routing; Vault provider models are not offered because a
+  workflow host is a platform model) plus, for a **swarm**, a **planner** picker,
+  and the composer shows no "Streaming…" status text. Every target has **Answer
   mode** and **Reasoning effort** pickers: for an agent they override its saved
   values for that run; for a workflow they apply to the **host**. Every target
   also has a **Run settings** dialog (`ChatRunConfigDialog`): for an agent it
@@ -1481,7 +1600,12 @@ docs** — it has its own space on purpose.
   `lastTraceUrl`). The **unauthenticated** `GET /v1/traces/{token}` route verifies
   the signature + expiry and 302-redirects to the CloudWatch/X-Ray trace view
   (410 once expired). The chat shows a "View trace" link under each answer and the
-  builder History shows one per run.
+  builder History shows one per run. Beside it the chat names the **model the
+  answer came from** (`Model · <label>`), and when the user picked **Auto** it says
+  `Auto · <label>` with the model the runtime chose — the turn keeps that model
+  (`run.started.model`, plus `auto` when routed) so it survives a reload; a
+  workflow turn names the **host** model (the planner model rides on the plan
+  frame and the Plan card).
 - **Run feedback.** Every run can be rated (thumbs up/down) with an optional
   details dialog (predefined reasons per sentiment + free text). One small item
   per run (`USER#<userId>` / `FEEDBACK#<runId>`; `data/repositories/feedback.py`),
@@ -1735,10 +1859,12 @@ docs** — it has its own space on purpose.
   `{results: [{ok, model, output, usage, latencyMs}]}`; the UI shows the original
   trace output and each replay side by side. Models are limited to
   `PLAYGROUND_MODELS` (the curated Bedrock set).
-- `POST /v1/lab/playground/judge` scores a replay with the **same judges as the
-  evaluator** (`judge_relevance`, plus `judge_correctness` with an optional
-  reference and `judge_faithfulness`/`judge_context_relevance` when contexts are
-  supplied), returning per-metric values + reasoning.
+- `POST /v1/lab/playground/judge` scores a replay with **RAGAS** — the same
+  scorer and metric set the evaluation lab uses, never a separate judge
+  implementation: `answer_relevance` + `faithfulness` (generator), then
+  `answer_correctness` when a reference is supplied and the retriever metrics
+  when contexts are. It returns `{metrics: {name: {value}}, errors: {name:
+  reason}}`, so a metric that could not run is named rather than nulled.
 - **`{{variable}}` templating**: message content may contain `{{name}}`
   placeholders; the Playground renders a variables panel and substitutes the
   values before running (frontend-only, `src/lib/promptPlayground.ts`).
@@ -1746,28 +1872,51 @@ docs** — it has its own space on purpose.
   dataset case via `POST /v1/evals/datasets/{name}/cases` (dataset created on
   demand), tying the playground into the evaluation flywheel.
 
-### Evaluations lab (RAG offline evaluation)
+### Evaluation lab (RAGAS, agent tests, A/B, Compare)
 
-- The **Evaluations lab** lives in `frontend/src/pages/EvaluationsPage.tsx`
-  (route `/evaluations`, sidebar section `labs`; note `ExperimentsPage.tsx` is
-  the Playground, a different page) and lets a user run **RAG offline
-  evaluations** against a golden dataset. Backend CRUD + the run worker live in
-  **`user-api`** (`src/evals/`, `data/repositories/evals.py`); there is no
-  separate Lambda.
+The lab is **four surfaces over one dataset store and one worker**, each on its
+own page (sidebar section `labs`):
+
+| Page | Route | What it runs | Scored by |
+|---|---|---|---|
+| **Evaluations** | `/evaluations` | retrieve → generate, over a golden dataset | the **real `ragas` framework** |
+| **Agent tests** | `/agent-tests` | a saved agent end to end | **code only** — no LLM judge |
+| **A/B testing** | `/ab-testing` | one retrieval, **two** generator models | RAGAS, both scorecards in one run (`a.*` / `b.*`) |
+| **Compare runs** | `/compare` | nothing — it diffs two completed runs | frontend-only |
+
+All three run modes share `POST /v1/evals/runs` and the same background worker
+(`src/evals/runner.py`); the page only decides what the run's `config` says.
+Datasets are shared, so a golden set built once (or captured from a trace) can
+be scored every way. **No surface stores a judge rubric**: `prompts/evals/`
+holds only the RAG answer generator, because RAGAS brings its own prompts.
+
+- **Evaluations** (`frontend/src/pages/EvaluationsPage.tsx`, route
+  `/evaluations`) is deliberately the *simple* surface: **Datasets** and
+  **Runs** only, with the RAGAS options in the New-evaluation dialog (mode
+  `rag` = retriever + generator, `retrieval` = retriever only, plus rerank).
+  It filters the run list to RAGAS modes, so an agent test or an A/B run never
+  appears there. Backend CRUD + the run worker live in **`user-api`**
+  (`src/evals/`, `data/repositories/evals.py`); there is no separate Lambda.
+- **`context_f1` is the one metric computed in code** — RAGAS has no F1 of its
+  own, so it is the harmonic mean of RAGAS' `context_recall` and
+  `context_precision` (`src/evals/metrics.py`).
 - **Datasets and their cases are AWS-native** (one item per case, in the shared
   DynamoDB table): a dataset is a `LAB#DATASETS` item named `u_<userId>/<name>`
   (lowercase-hyphen, ≤48 chars) and a case is a `LAB#CASES` item with
   `input = {question}`, optional `expectedOutput`, and
-  `metadata.expectedSources`. A **run**
-  (`USER#<userId>` / `EVALRUN#<runId>`) only keeps the config + status +
+  `metadata.expectedSources` / `metadata.expectedToolCalls` (a legacy
+  `metadata.expectedTools` name list still maps to calls without arguments). A
+  **run** (`USER#<userId>` / `EVALRUN#<runId>`) only keeps the config + status +
   aggregate metrics for the UI; each **case result**
   (`EVALRUN#<runId>` / `CASE#<caseId>`) is tiny and the bulky artifact
-  (retrieved contexts, generated answer, judge reasoning) is one S3 object at
-  `evals/<userId>/<runId>/<caseId>.json`. Limits: **50 datasets, 200
-  cases/dataset, 20 cases/run** (`src/evals/config.py`, env
-  `EVAL_MAX_CASES_PER_RUN`). The Evaluations page's Datasets tab opens a
-  **dataset detail** listing every case (query, expected output, and a **View
-  trace** link back to its source trace) plus the runs that used the dataset.
+  (retrieved contexts, the answer(s), the tool calls made and per-metric
+  errors) is one S3 object at `evals/<userId>/<runId>/<caseId>.json`. Limits:
+  **50 datasets, 200 cases/dataset, 50 cases/run, 50 expected tool calls/case**
+  (`src/evals/config.py`, env `EVAL_MAX_CASES_PER_RUN`). The Datasets tab opens
+  a **dataset detail** listing every case (query, expected answer, expected
+  tool-call chips and a **View trace** link back to its source trace) plus the
+  runs that used the dataset. The agent-test page adds the same question by
+  hand (`NewCaseDialog`: question + expected answer + repeatable tool-call rows).
 - Routes: `GET/POST /v1/evals/datasets`, `GET/PUT/DELETE
   /v1/evals/datasets/{id}`, `GET/POST /v1/evals/datasets/{id}/cases`,
   `DELETE /v1/evals/datasets/{id}/cases/{caseId}`,
@@ -1778,51 +1927,96 @@ docs** — it has its own space on purpose.
   and starts the work as a **background invocation of user-api itself**
   (`_invoke_self_async`, the same pattern as the Playground turn) so it outlives
   the 30s gateway cap; the SPA polls the run until it completes.
-- **The task is the real retrieval path**: each case calls the knowledge-mcp
-  `search-user-knowledge-bases` tool over the direct-invoke transport
-  (`core.mcp_client`, identity in the payload) and a controlled generator
-  answers from the retrieved `chunks[].content` (mode `rag`; `retrieval` skips
-  generation). Retrieval and generation are scored **separately** (the
-  Ragas convention): deterministic `context_recall`,
-  `context_precision`, `hit_rate`, `mrr` when the case declares expected
-  sources; the LLM judge runs **in user-api** on Bedrock with **one
-  focused call per metric** — Ragas-aligned `faithfulness` (the answer is
-  decomposed into atomic claims; score = supported / total) and
-  `context_relevance` (every retrieved passage labelled relevant; score =
-  relevant / total), plus `answer_relevance`, and `answer_correctness` when an
-  expected answer exists. The unsupported claims and passage labels are kept in
-  the S3 artifact and shown in the run's case detail (explainability). Ground
-  truth is **optional per case** — metrics light up only when their inputs are
-  present. Judges return strict JSON via **Amazon Bedrock (Converse)**
-  (`EVAL_ANSWER_MODEL` / `EVAL_JUDGE_MODEL`, defaults `amazon.nova-2-lite-v1:0`);
-  each case's metrics are stored on its `CASE#<caseId>` result item.
+- **RAGAS runs score with the real framework.** Each case calls the
+  knowledge-mcp `search-user-knowledge-bases` tool over the direct-invoke
+  transport (`core.mcp_client`, identity in the payload) and a controlled
+  generator (`src/evals/generator.py`, prompt `evals/answer.md`) answers from
+  the retrieved `chunks[].content` (mode `rag`; `retrieval` skips generation).
+  The adapter is `src/evals/ragas_metrics.py`:
+  - **Retriever** — RAGAS `context_recall` + `context_precision`, and the
+    code-computed `context_f1`; they need an expected answer, so a case without
+    one records a `note` instead of a zero.
+  - **Generator** — RAGAS `faithfulness` + `answer_relevance`, plus
+    `answer_correctness` when the case has an expected answer.
+  - **Models** — RAGAS receives `LangchainLLMWrapper(ChatBedrockConverse)` and
+    `LangchainEmbeddingsWrapper(BedrockEmbeddings)` (region from
+    `core.bedrock_chat.region()`), and every call passes
+    `core.ratelimit_bedrock.throttle` first, so RAGAS can never outrun the
+    account's per-model quota.
+  - **Failures are per metric, not per case**: a metric that raises is recorded
+    in the artifact's `metricsErrors` and the rest still score; a case with no
+    metric at all is the only thing marked `error`.
+  - `RAGAS_DO_NOT_TRACK=true` is set **before** the import (its analytics
+    endpoint has no place in a Lambda), and the import is lazy so a non-eval
+    user-api cold start never pays for it.
+- **RAGAS ships inside the `user-api` zip** — there is no container Lambda
+  (the repo is zip-only and Floci creates functions from a zip). The Makefile
+  (`backend/services/apis/user-api/Makefile`) resolves dependencies for the
+  Lambda's own platform (`LAMBDA_PLATFORM=aarch64-manylinux_2_28`,
+  `LAMBDA_PYTHON=3.14`), filters `RAGAS_TRIM_RE` out of the exported
+  requirements and installs with `--no-deps` (a root re-resolve would pull the
+  trimmed packages straight back), then `rm -rf`s the same names. The trim list
+  is the optional stack the metrics never import — `datasets`, `pyarrow`,
+  `pandas`, `scipy`, `scikit-network`, `sqlalchemy`, `langchain*`, `langgraph`,
+  `jinja2`, `ormsgpack`, `huggingface-hub`, `hf-xet`, `multiprocess`, `dill`,
+  `fsspec`, `filelock`, `zstandard`, `pillow`/`PIL`, `networkx`, `pygments` —
+  and the zip is ~46 MB (146 MB unzipped) against the 50 MB ceiling. `datasets`
+  needs a `sys.modules` shim (a minimal `Dataset` dict subclass) because RAGAS
+  imports it at module scope; the shim is installed before `import ragas`.
+  `boto3`/`botocore` stay (user-api needs `bedrock-agentcore` from
+  `core/memory.py`).
 - A run stops persisting before the 300s Lambda timeout
-  (`EVAL_RUN_BUDGET_SECONDS`, default 260) and marks remaining cases `skipped`.
-  `user-api` now direct-invokes `knowledge-mcp`, so its role needs that
+  (`EVAL_RUN_BUDGET_SECONDS`, default 260) and marks remaining cases `skipped`;
+  each RAGAS metric call is also bounded by what is left of the run.
+  `user-api` direct-invokes `knowledge-mcp`, so its role needs that
   `lambda:InvokeFunction` grant (`lambda_invoke_arns`).
 - **Runs persist to DynamoDB + S3**: the background worker loads the dataset's
   cases from the Lab store and, per evaluated case, writes a tiny
   `CASE#<caseId>` result item (metrics) plus one S3 artifact
-  (`evals/<userId>/<runId>/<caseId>.json`) holding the retrieved contexts,
-  generated answer and judge reasoning; the aggregate metrics live on the run
-  item. Everything is AWS-native — no external experiment service.
-- **Agent task (service auth).** A run's `config.task` is `rag` (default: the
-  retrieval + answer pipeline) or `agent` (re-run a saved agent end to end).
-  The agent task has no user JWT, so the worker authenticates as the **platform
-  service**: it fetches an Auth0 client-credentials (M2M) token, direct-invokes
-  the **agent-run control plane** (IAM) to launch a MicroVM, POSTs the run to
-  its `/invocations` (service bearer + ingress token) and reads the SSE frames
-  (`src/evals/agent_client.py`). The runtime trusts that token only when its
-  `sub` is `<SERVICE_AUTH_CLIENT_ID>@clients` and then takes the target `userId`
-  from the payload (`agentflow/identity.py`). Metrics: `answer_relevance`
-  (no-context judge), `answer_correctness` when the case has an expected answer,
-  and trajectory metrics `tool_precision`/`tool_recall`/`tool_f1`/`tool_calls`
-  when the item's metadata carries `expectedTools`. Knowledge bases are optional
-  for agent runs. Env: `AGENT_RUN_FUNCTION`, `AGENT_SERVICE_CLIENT_ID` /
-  `AGENT_SERVICE_CLIENT_SECRET`, `AUTH_AUDIENCE`, `AUTH_TOKEN_URL` (defaults
-  to `https://<auth_domain>/oauth/token`); the agent runtime gets
-  `SERVICE_AUTH_CLIENT_ID`. Auth0 setup: one Machine-to-Machine app authorised
-  for the API audience, then set the TF vars.
+  (`evals/<userId>/<runId>/<caseId>.json`) holding the retrieved contexts, the
+  answer(s), the tool calls and per-metric errors; the aggregate metrics live on
+  the run item. Everything is AWS-native — no external experiment service.
+- **Agent tests (`task=agent`, `mode=code`) are scored in code, with no LLM
+  judge.** The agent has no user JWT, so the worker authenticates as the
+  **platform service**: it fetches an Auth0 client-credentials (M2M) token,
+  direct-invokes the **agent-run control plane** (IAM) to launch a MicroVM,
+  POSTs the run to its `/invocations` (service bearer + ingress token) and reads
+  the SSE frames (`src/evals/agent_client.py`, which joins `tool.start` /
+  `tool.input` / `tool.result` by `toolUseId` into `{name, args, result}`).
+  The runtime trusts that token only when its `sub` is
+  `<SERVICE_AUTH_CLIENT_ID>@clients` and then takes the target `userId` from the
+  payload (`agentflow/identity.py`). Scoring (`src/evals/metrics.py`):
+  - `tool_recall` / `tool_precision` / `tool_f1` over the calls the agent made,
+    **order-insensitive**, each expected call matching at most one actual call;
+    expected `args` must be a **subset** of the actual call's arguments and an
+    expected `result` a **substring** of the actual result, so a test states the
+    part it cares about.
+  - RAGAS' deterministic `tool_call_accuracy` + `tool_call_f1` are added from
+    the same framework (`strict_order=False`, because an agent's tool order is
+    not part of the contract) — they need no model, so the surface stays
+    judge-free.
+  - `answer_correctness` is token-level F1 against the case's expected answer
+    (computed in code, not judged), and `tool_calls` counts what ran.
+  - Knowledge bases are optional for an agent run. Env: `AGENT_RUN_FUNCTION`,
+    `AGENT_SERVICE_CLIENT_ID` / `AGENT_SERVICE_CLIENT_SECRET`, `AUTH_AUDIENCE`,
+    `AUTH_TOKEN_URL` (defaults to `https://<auth_domain>/oauth/token`); the
+    agent runtime gets `SERVICE_AUTH_CLIENT_ID`. Auth0 setup: one
+    Machine-to-Machine app authorised for the API audience, then set the TF
+    vars.
+- **A/B (`mode=ab`) is one run, two scorecards.** The two models come from the
+  run config (`config.models`, validated against `EVAL_MODELS`); the worker
+  retrieves **once**, generates one answer per model at
+  `EVAL_AB_ANSWER_TEMPERATURE`, scores each answer with the same generator
+  metrics, and writes every number under `a.*` / `b.*`. The retriever metrics
+  are a property of the retrieval, so they are scored once and **duplicated**
+  into both namespaces — neither model gets a different context. The A/B page's
+  report (`components/evals/AbReportDialog.tsx`) reads the two namespaces,
+  shows a per-metric delta with a winner, counts metric wins per model, lists
+  every question with A/B scores, and exports the whole thing as Markdown.
+- **Compare (`/compare`) is not a run.** It diffs two *completed* runs by
+  metric (`components/evals/CompareTab.tsx`), which is the right tool when the
+  difference is a prompt, mode or model across two separate runs. A/B is the
+  right tool when the two models must see identical context.
 
 #### AWS-native curation (traces page, datasets, annotation queues)
 
@@ -1884,15 +2078,16 @@ One module, `core/bedrock_features.py`, owns the knobs (all env-driven, safe def
   Routes within a model family (Nova Lite ↔ Pro) to the cheapest capable model.
 - **Application inference profiles** — `BEDROCK_PROFILE_CHAT` / `_EVAL` /
   `_INGESTION` (workload is selected via `BEDROCK_WORKLOAD`, set to `eval` by the
-  judges and `ingestion` by the embed worker) so the bill is attributable per
-  feature. `resolve_model()` applies profile → router → model.
+  evaluation lab's answer generator and `ingestion` by the embed worker) so the
+  bill is attributable per feature. `resolve_model()` applies profile → router →
+  model.
 - **Structured outputs** — `core.bedrock_chat.converse(..., output_schema=…)`
   constrains the model to a JSON Schema object (`outputConfig.textFormat.type =
   "json_schema"`, schema as a JSON string; the value is read back from the
-  response content, from a `json` block or the `text` JSON). Used by the eval
-  **judge** and the custom-tools **generator**; both fall back to prompt-only
-  JSON parsing when the model or schema is unsupported, so generation/judging
-  never fails outright.
+  response content, from a `json` block or the `text` JSON). Used by the
+  custom-tools **generator** and the knowledge-graph **extractor**; both fall
+  back to prompt-only JSON parsing when the model or schema is unsupported, so
+  generation never fails outright. (RAGAS brings its own prompts and parsers.)
 - **Guardrails as IaC** — `aws_bedrock_guardrail` (+ `_version`) defines the
   content/PII/topic policy in Terraform; `local.guardrail_id` feeds
   `GUARDRAIL_ID`, falling back to `var.guardrail_id` when `enable_guardrail_iaC=false`.
@@ -1913,9 +2108,9 @@ One module, `core/bedrock_features.py`, owns the knobs (all env-driven, safe def
   created, but the **online-evaluation config is not**: it samples live traces from
   the CloudWatch `aws/spans` group, which is AWS-reserved and cannot be created by
   Terraform, so it is disabled (`online_evaluation_sampling_percentage` is
-  reserved/unused until that group exists). **The app's own judge lab
-  (`src/evals/`) is the working evaluation path** — datasets, runs, the Bedrock
-  judge and the S3 case artifacts are fully wired.
+  reserved/unused until that group exists). **The app's own evaluation lab
+  (`src/evals/`) is the working evaluation path** — datasets, RAGAS runs, agent
+  tests, A/B runs and the S3 case artifacts are fully wired.
 - **Optimization (A7)** — `core/optimization.py` surfaces availability and the
   config surfaces it may rewrite (`system_prompt`, `tool_descriptions`);
   admin-only route `GET /v1/admin/platform/optimization`. Insights/Recommendations

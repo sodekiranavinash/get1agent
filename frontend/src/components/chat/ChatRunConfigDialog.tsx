@@ -350,7 +350,7 @@ export function RunConfigButton({
         disabled={disabled}
         onClick={() => setOpen(true)}
         title="What this run can use"
-        className={`inline-flex h-7 max-w-[180px] items-center gap-1.5 rounded-full border px-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+        className={`inline-flex h-7 max-w-[180px] items-center gap-1.5 rounded-md border px-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
           changed
             ? 'border-accent/40 bg-accent-soft text-accent hover:border-accent/60'
             : 'border-border bg-raised/60 text-muted hover:border-border-strong hover:bg-raised'
@@ -487,7 +487,7 @@ export function WorkflowRunConfigButton({
         disabled={disabled}
         onClick={() => setOpen(true)}
         title="Which agents run this time"
-        className={`inline-flex h-7 max-w-[180px] items-center gap-1.5 rounded-full border px-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+        className={`inline-flex h-7 max-w-[180px] items-center gap-1.5 rounded-md border px-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
           changed
             ? 'border-accent/40 bg-accent-soft text-accent hover:border-accent/60'
             : 'border-border bg-raised/60 text-muted hover:border-border-strong hover:bg-raised'

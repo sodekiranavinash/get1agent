@@ -1,13 +1,18 @@
-"""Normalize Strands multi-agent events into the workflow SSE envelope.
+"""Normalize Strands graph events into the workflow SSE envelope.
 
 Wire contract (consumed by the workflow builder and the chat screen):
 
     {"type": "node.started",   "nodeId", "nodeName", "agentName"}
     {"type": "node.handoff",   "from": [...], "to": [...], "message"}
     {"type": "node.completed", "nodeId", "status", "usage"}
+    {"type": "node.skipped",   "nodeId"}
     {"type": "node.stream",    "nodeId", "event": <normalized agent frame>}
+    {"type": "plan",           "steps": [{nodeId, agentName, task}]}
     {"type": "run.completed",  "answer", "usage"}
     {"type": "run.error",      "message"}
+
+Graph runs are normalized here; a swarm is executed and framed by
+:mod:`workflow.swarm` (``plan`` and ``node.skipped`` come from there too).
 
 Inner agent frames (text / tool.*) are nested under ``event`` so their ``type``
 never collides with the outer workflow frame.

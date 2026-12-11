@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import html
 import json
+import os
 import uuid
 from typing import Any, Callable
 
@@ -33,6 +35,51 @@ from retrieval.s3_vectors import VectorRecord, vector_store
 from agentflow.config import RuntimeConfig
 
 _MEM_PREFIX = "MEM#"
+
+
+def _env_float(name: str, default: float, *, low: float, high: float) -> float:
+    try:
+        value = float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+    if value != value or value < low or value > high:  # NaN or out of range
+        return default
+    return value
+
+
+def _env_int(name: str, default: int, *, low: int) -> int:
+    try:
+        value = int(os.environ.get(name) or default)
+    except ValueError:
+        return default
+    return value if value >= low else default
+
+
+def memory_min_score() -> float:
+    """Relevance floor for memory retrieval (``AGENT_MEMORY_MIN_SCORE``).
+
+    Memory is user-scoped and small, so a plain top-k always returns *some*
+    records — a dog's name and a favourite colour were injected into a salary
+    question and the model answered with them. A floor keeps unrelated records
+    out instead of relying on the model to ignore them. Similarity is cosine, so
+    the scale is the same on both backends.
+    """
+    return _env_float("AGENT_MEMORY_MIN_SCORE", 0.5, low=0.0, high=1.0)
+
+
+def memory_max_entries() -> int:
+    """How many memory records are injected per model call (``AGENT_MEMORY_MAX_ENTRIES``)."""
+    return _env_int("AGENT_MEMORY_MAX_ENTRIES", 3, low=1)
+
+
+def memory_over_fetch_factor() -> float:
+    """Over-fetch multiplier used when a score floor is set (``AGENT_MEMORY_OVER_FETCH``)."""
+    return _env_float("AGENT_MEMORY_OVER_FETCH", 2.0, low=1.0, high=10.0)
+
+
+def memory_entry_max_chars() -> int:
+    """Per-record cap in the injected block (``AGENT_MEMORY_ENTRY_MAX_CHARS``)."""
+    return _env_int("AGENT_MEMORY_ENTRY_MAX_CHARS", 600, low=80)
 
 
 def _mem_sk(mem_id: str) -> str:
@@ -68,7 +115,7 @@ class DynamoMemoryStore:
         self._user_id = user_id
         self.name = "user_memory"
         self.description = "Durable facts, preferences and past decisions about the user."
-        self.max_search_results = 5
+        self.max_search_results = memory_max_entries()
         self.writable = True
         self.extraction = False
 
@@ -88,20 +135,35 @@ class DynamoMemoryStore:
         vector = self._embed(query, "query")
         if not vector:
             return []
+        want = self.max_search_results
+        options = options or {}
+        # Respect a per-call cap (the injection path passes max_entries).
+        if isinstance(options, dict) and isinstance(
+            options.get("max_search_results"), int
+        ):
+            want = int(options["max_search_results"])
+        floor = memory_min_score()
+        # Over-fetch so a floor cannot starve the result set, exactly as the
+        # managed store does when `min_score` is configured.
+        fetch = max(want, int(want * memory_over_fetch_factor())) if floor > 0 else want
         matches = self._store().query(
             self._user_id,
             vector,
-            self.max_search_results,
+            fetch,
             filters={"status": "memory"},
         )
         entries: list[Any] = []
         for match in matches:
+            if floor > 0 and float(match.score or 0.0) < floor:
+                continue
             content = str((match.metadata or {}).get("text") or "").strip()
             if not content:
                 continue
             entries.append(
                 _entry(content, {"score": match.score, "memId": match.key}, self.name)
             )
+            if len(entries) >= want:
+                break
         return entries
 
     async def add(self, content: str, metadata: dict[str, Any] | None = None) -> str:
@@ -239,6 +301,60 @@ def _run_cached_manager(*, stores: list[Any], **kwargs: Any) -> Any:
     return _run_cached_manager_class()(stores=stores, **kwargs)
 
 
+def _injection_format(context: Any) -> str:
+    """Render a capped, escaped ``<memory>`` block.
+
+    The SDK default renders every entry at full length. A stored extraction can
+    be a paragraph, and the block is re-sent on every model call, so the cap
+    keeps one verbose record from crowding out the tool evidence the answer is
+    supposed to be built from.
+    """
+    entries = getattr(context, "entries", None) or []
+    limit = memory_entry_max_chars()
+    items: list[str] = []
+    for entry in entries:
+        content = str(getattr(entry, "content", "") or "").strip()
+        if not content:
+            continue
+        if len(content) > limit:
+            content = content[:limit].rstrip() + "…"
+        store = str(getattr(entry, "store_name", "") or "")
+        source = f' source="{html.escape(store, quote=True)}"' if store else ""
+        items.append(f"<entry{source}>{html.escape(content)}</entry>")
+    if not items:
+        return ""
+    return "<memory>\n" + "\n".join(items) + "\n</memory>"
+
+
+def memory_previews(entries: list[Any], *, limit: int | None = None) -> list[dict[str, Any]]:
+    """Small renderable previews of the records injected into a run.
+
+    The run card shows these, because injected memory was previously invisible:
+    an answer that read like hallucination was actually a memory block being
+    recited, and there was no frame, log or trace that said so.
+    """
+    cap = memory_entry_max_chars() if limit is None else limit
+    previews: list[dict[str, Any]] = []
+    for entry in entries or []:
+        text = str(getattr(entry, "content", "") or "").strip()
+        if not text:
+            continue
+        metadata = getattr(entry, "metadata", None) or {}
+        raw_score = metadata.get("score", metadata.get("_score"))
+        try:
+            score = round(float(raw_score), 3) if raw_score is not None else None
+        except (TypeError, ValueError):
+            score = None
+        previews.append(
+            {
+                "text": text[:cap],
+                "score": score,
+                "store": str(getattr(entry, "store_name", "") or ""),
+            }
+        )
+    return previews
+
+
 def memory_injection_config() -> Any:
     """The injection policy for every run: every model call, user-anchored query.
 
@@ -248,11 +364,21 @@ def memory_injection_config() -> Any:
     knowledge base wrote its final answer having never seen the memory and
     reported "I couldn't find it" while the block held the fact.
 
+    Two additions on top of the cadence: ``max_entries`` bounds how many records
+    ride on each call, and the formatter caps each record. Relevance is bounded
+    in the store (``min_score``), because top-k on a small store always returns
+    something — which is how a favourite colour reached a salary answer.
+
     One owner, so the runtime and its tests cannot drift apart.
     """
     from strands.memory import MemoryInjectionConfig
 
-    return MemoryInjectionConfig(trigger="everyTurn", query=_memory_injection_query)
+    return MemoryInjectionConfig(
+        trigger="everyTurn",
+        query=_memory_injection_query,
+        max_entries=memory_max_entries(),
+        format=_injection_format,
+    )
 
 
 def build_memory_manager(config: RuntimeConfig, user_id: str, *, session_id: str) -> Any:
@@ -296,7 +422,12 @@ def build_memory_manager(config: RuntimeConfig, user_id: str, *, session_id: str
         region_name=core_memory.region(),
         writable=True,
         extraction=_extraction_config(),
-        max_search_results=5,
+        max_search_results=memory_max_entries(),
+        # Client-side relevance floor: AgentCore returns the top-k whatever their
+        # score, so without this an unrelated preference is injected into every
+        # call whenever the store has few records.
+        min_score=memory_min_score(),
+        over_fetch_factor=memory_over_fetch_factor(),
     )
     # ``add_tool_config`` stays off: ``AgentCoreMemoryStore`` has ``add_messages``
     # (server-side extraction) but no ``add``, so enabling the add tool raises.
