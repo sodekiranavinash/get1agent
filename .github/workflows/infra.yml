@@ -404,7 +404,9 @@ jobs:
             API_URL="$(terraform output -raw api_url)"
             echo "## API Gateway" >> "$GITHUB_STEP_SUMMARY"
             echo "- API URL: ${API_URL}" >> "$GITHUB_STEP_SUMMARY"
-            echo "- Auth0 audience: $(terraform output -raw auth0_audience)" >> "$GITHUB_STEP_SUMMARY"
+            # The output is `auth_audience` (no `0`); the old name no longer
+            # exists, so an unguarded lookup turned a successful deploy red.
+            echo "- Auth0 audience: $(terraform output -raw auth_audience 2>/dev/null || echo n/a)" >> "$GITHUB_STEP_SUMMARY"
           fi
           if terraform output -raw dynamodb_table_name >/dev/null 2>&1; then
             echo "" >> "$GITHUB_STEP_SUMMARY"
