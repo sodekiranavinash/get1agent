@@ -464,6 +464,17 @@ resource "aws_lambdamicrovms_image" "agent_run" {
 
   tags = var.tags
 
+  # `base_image_version` is optional+computed, so Terraform carries the stale
+  # version from state into the plan and then the provider reports the AL2023
+  # family's *current* version after apply. AWS rotates the family out-of-band,
+  # so the two disagree and the apply fails with
+  #   Provider produced inconsistent result after apply:
+  #   .base_image_version: was "2.0", but now "4.2"
+  # Nothing reads this attribute (the runtime consumes `arn`), so AWS owns it.
+  lifecycle {
+    ignore_changes = [base_image_version]
+  }
+
   # The build role must be able to read the artifact before the build starts:
   # upload the zip first, and apply the read policy first too.
   depends_on = [aws_s3_object.microvm_artifact, aws_iam_role_policy.microvm_build]
