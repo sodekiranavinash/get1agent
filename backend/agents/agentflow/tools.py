@@ -173,6 +173,28 @@ def _number_sources(text: str, counter: dict[str, int]) -> str:
     return json.dumps(payload, default=str) if changed else text
 
 
+def _tool_selected(
+    selected: list[str] | None,
+    tool_name: str,
+    prefix: str,
+    source: str,
+) -> bool:
+    """Whether a server's tool is enabled by the agent's ``tools`` selection.
+
+    ``None`` means the whole server. The builder lists a remote connection's
+    tools by their original names (``GET /v1/mcp/connections/{id}/tools``),
+    while the remote aggregator exposes them namespaced as ``<slug>/<tool>``
+    — accept either form so a specific-tool selection actually exposes them.
+    """
+    if selected is None:
+        return True
+    if tool_name in selected:
+        return True
+    if source in ("mcp", "custom") and prefix and tool_name.startswith(f"{prefix}/"):
+        return tool_name[len(prefix) + 1 :] in selected
+    return False
+
+
 def _mcp_caller(
     function: str,
     user_id: str,
@@ -511,7 +533,7 @@ def build_tools(
             if not tool_name:
                 continue
             if selected is not None:
-                if tool_name not in selected:
+                if not _tool_selected(selected, tool_name, prefix, source):
                     continue
             elif source in ("mcp", "custom") and prefix and not tool_name.startswith(
                 f"{prefix}/"

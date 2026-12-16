@@ -1,11 +1,12 @@
 import { useApiClient, type ApiClient } from './api'
+import { MCP_SERVERS_QUERY_KEY } from './mcp'
 import { invalidateQuery, useQuery } from './query'
 import { usePageQuery } from '../hooks/usePageQuery'
 import { formatBytes, formatRelative } from './knowledgeBases'
 import { BUILTIN_AGENT_SERVERS } from './agents'
 
 export const AGENT_SKILLS_QUERY_KEY = 'agent-skills'
-export const AGENT_MCP_SERVERS_QUERY_KEY = 'agent-skills-mcp-servers'
+export const AGENT_MCP_SERVERS_QUERY_KEY = MCP_SERVERS_QUERY_KEY
 
 // Keep these in sync with backend/services/apis/user-api/user_api/skills/spec.py.
 export const MAX_SKILLS_PER_USER = 50
@@ -294,12 +295,16 @@ export function invalidateAgentSkills(): void {
 /** MCP servers a skill editor may grant (built-ins + the user's connections). */
 export function useMcpServers(): { servers: AgentMcpServer[]; refetch: () => void } {
   const api = useApiClient()
-  const query = useQuery(AGENT_MCP_SERVERS_QUERY_KEY, async () => {
-    const response = await api.get<{ servers: AgentMcpServer[] }>(
-      '/v1/agent-skills/mcp-servers',
-    )
-    return response.servers
-  })
+  const query = useQuery(
+    AGENT_MCP_SERVERS_QUERY_KEY,
+    async () => {
+      const response = await api.get<{ servers: AgentMcpServer[] }>(
+        '/v1/agent-skills/mcp-servers',
+      )
+      return response.servers
+    },
+    { refetchOnMount: true },
+  )
   return { servers: query.data ?? [], refetch: query.refetch }
 }
 

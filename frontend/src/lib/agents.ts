@@ -1,4 +1,5 @@
 import { useApiClient, type ApiClient } from './api'
+import { MCP_CONNECTION_OPTIONS_QUERY_KEY } from './mcp'
 import { invalidateQuery, useQuery } from './query'
 import { usePageQuery } from '../hooks/usePageQuery'
 
@@ -1089,10 +1090,14 @@ export function useAgentDetail(agentId: string | null) {
 /** MCP connections the tools node can attach (id + name only). */
 export function useMcpConnectionOptions() {
   const api = useApiClient()
-  return useQuery('agent-builder-mcp-connections', async () => {
-    const response = await api.get<{
-      connections: { id: string; name: string; status: string; enabled: boolean; toolCount: number }[]
-    }>('/v1/mcp/connections')
-    return response.connections
-  })
+  return useQuery(
+    MCP_CONNECTION_OPTIONS_QUERY_KEY,
+    async () => {
+      const response = await api.get<{
+        connections: { id: string; name: string; status: string; enabled: boolean; toolCount: number }[]
+      }>('/v1/mcp/connections')
+      return response.connections
+    },
+    { refetchOnMount: true },
+  )
 }

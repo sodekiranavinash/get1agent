@@ -40,6 +40,7 @@ import {
   authorizeMcpConnection,
   deleteMcpConnection,
   fetchMcpTools,
+  invalidateMcpConnections,
   openMcpOAuthPopup,
   refreshMcpConnection,
   searchMcpRegistry,
@@ -827,6 +828,7 @@ export function ToolsPage() {
       const ok = await openMcpOAuthPopup(result.authorizationUrl)
       if (!ok) toast.error('Authorization was not completed')
     }
+    invalidateMcpConnections()
     refetch()
   }
 
@@ -911,6 +913,7 @@ export function ToolsPage() {
     try {
       await setMcpConnectionEnabled(api, connection.id, enabled)
       toast.success(`${connection.name} ${enabled ? 'enabled' : 'disabled'}`)
+      invalidateMcpConnections()
       refetch()
     } catch (err) {
       toast.error(errorMessage(err))
@@ -936,6 +939,7 @@ export function ToolsPage() {
     try {
       await refreshMcpConnection(api, connection.id)
       toast.success(`${connection.name} refreshed`)
+      invalidateMcpConnections()
       refetch()
     } catch (err) {
       toast.error(errorMessage(err))
@@ -949,6 +953,7 @@ export function ToolsPage() {
     try {
       await deleteMcpConnection(api, connection.id)
       toast.success(`${connection.name} removed`)
+      invalidateMcpConnections()
       refetch()
     } catch (err) {
       toast.error(errorMessage(err))
@@ -969,6 +974,7 @@ export function ToolsPage() {
       setKeyFor(null)
       setApiKey('')
       toast.success(`${keyFor.name} connected`)
+      invalidateMcpConnections()
       refetch()
     } catch (err) {
       toast.error(errorMessage(err))

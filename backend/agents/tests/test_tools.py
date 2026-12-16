@@ -53,6 +53,32 @@ class SlugTests(unittest.TestCase):
         self.assertEqual(tools._slug("", "server-0"), "server-0")
 
 
+class ToolSelectionTests(unittest.TestCase):
+    """Remote tools are stored by the builder under their un-prefixed names."""
+
+    def test_whole_server_selects_everything(self) -> None:
+        self.assertTrue(tools._tool_selected(None, "github/search", "github", "mcp"))
+
+    def test_matches_prefixed_tool_name(self) -> None:
+        self.assertTrue(
+            tools._tool_selected(["github/search"], "github/search", "github", "mcp")
+        )
+
+    def test_matches_builder_raw_tool_name(self) -> None:
+        """GET /v1/mcp/connections/{id}/tools returns raw names (no slug/ prefix)."""
+        self.assertTrue(tools._tool_selected(["search"], "github/search", "github", "mcp"))
+
+    def test_unselected_tool_is_excluded(self) -> None:
+        self.assertFalse(tools._tool_selected(["issues"], "github/search", "github", "mcp"))
+
+    def test_custom_server_keeps_namespaced_names(self) -> None:
+        self.assertTrue(
+            tools._tool_selected(
+                ["my-server/tool-a"], "my-server/tool-a", "my-server", "custom"
+            )
+        )
+
+
 class RegisteredToolNamesTests(unittest.TestCase):
     """The planner's tool list must come from the agent, not the MCP list.
 

@@ -3,6 +3,10 @@ import { invalidateQuery } from './query'
 
 export const MCP_CONNECTIONS_QUERY_KEY = 'mcp-connections'
 export const MCP_CATALOG_QUERY_KEY = 'mcp-catalog'
+/** The agent builder's connection options (id/name/status/toolCount). */
+export const MCP_CONNECTION_OPTIONS_QUERY_KEY = 'agent-builder-mcp-connections'
+/** The skill editor's server list (built-ins + the user's connections). */
+export const MCP_SERVERS_QUERY_KEY = 'agent-skills-mcp-servers'
 
 export type McpConnectionStatus =
   | 'pending'
@@ -173,6 +177,10 @@ export async function searchMcpRegistry(
 
 export function invalidateMcpConnections(): void {
   invalidateQuery(MCP_CONNECTIONS_QUERY_KEY)
+  // The builder and skill editor keep their own caches of `/v1/mcp/connections`;
+  // without this a newly connected server stayed invisible until a full reload.
+  invalidateQuery(MCP_CONNECTION_OPTIONS_QUERY_KEY)
+  invalidateQuery(MCP_SERVERS_QUERY_KEY)
   invalidateMcpTools()
 }
 

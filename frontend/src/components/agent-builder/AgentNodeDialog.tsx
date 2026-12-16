@@ -479,8 +479,8 @@ function ToolSelect({
   loadTools: (connectionId: string) => Promise<McpTool[]>
   onChange: (patch: Partial<AgentServerSelection>) => void
 }) {
-  const [tools, setTools] = useState<McpTool[] | null>(
-    () => getCachedMcpTools(server.id) ?? null,
+  const [tools, setTools] = useState<McpTool[] | null>(() =>
+    getCachedMcpTools(server.id)?.filter((tool) => tool.enabled !== false) ?? null,
   )
   const [loading, setLoading] = useState(() => !getCachedMcpTools(server.id))
   const [error, setError] = useState(false)
@@ -490,7 +490,7 @@ function ToolSelect({
     // time the dialog is opened for a given server.
     const cached = getCachedMcpTools(server.id)
     if (cached) {
-      setTools(cached)
+      setTools(cached.filter((tool) => tool.enabled !== false))
       setLoading(false)
       setError(false)
       return
@@ -500,7 +500,9 @@ function ToolSelect({
     setError(false)
     loadTools(server.id)
       .then((result) => {
-        if (active) setTools(result)
+        // Disabled tools are never exposed by the remote aggregator, so don't
+        // offer them here either.
+        if (active) setTools(result.filter((tool) => tool.enabled !== false))
       })
       .catch(() => {
         if (active) setError(true)
