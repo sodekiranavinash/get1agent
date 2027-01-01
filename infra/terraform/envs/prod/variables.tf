@@ -416,3 +416,36 @@ variable "ai_assistant_guest_salt" {
   default     = "get1agent-ai-assistant"
   description = "Salt for the per-IP guest rate-limit bucket hash (raw IPs are never stored)"
 }
+
+# --- Fine-tuning (LoRA adapters) ---------------------------------------------
+
+variable "enable_fine_tuning" {
+  type        = bool
+  default     = true
+  description = "Deploy the fine-tuning worker, Step Functions pipeline and SageMaker family endpoints"
+}
+
+variable "tuning_training_image" {
+  type        = string
+  default     = "763104351884.dkr.ecr.ap-south-1.amazonaws.com/huggingface-pytorch-training:2.8.0-transformers4.56.2-gpu-py312-cu129-ubuntu22.04-v1.2"
+  description = "SageMaker training image (Hugging Face PyTorch DLC); the worker uploads train/ as the submit directory"
+}
+
+variable "tuning_inference_image" {
+  type        = string
+  default     = "763104351884.dkr.ecr.ap-south-1.amazonaws.com/djl-inference:0.40.0-lmi31.0.0-cu130-v1.1"
+  description = "vLLM/LMI SageMaker inference image for the per-family tuned endpoints"
+}
+
+variable "tuning_serving_instance_type" {
+  type        = string
+  default     = "ml.g6.xlarge"
+  description = "Instance type for the per-family fine-tuning serving endpoints"
+}
+
+variable "huggingface_token" {
+  type        = string
+  default     = ""
+  sensitive   = true
+  description = "Optional Hugging Face token for gated base models (e.g. Llama); passed as HF_TOKEN"
+}

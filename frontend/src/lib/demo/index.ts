@@ -57,6 +57,7 @@ import {
   demoEvalRuns,
 } from './evals'
 import { demoGuardrails, demoGuardrailTest } from './guardrails'
+import { demoFineTuning, demoFineTuningJobs } from './fineTuning'
 import { demoMemoryPayload } from './memory'
 
 const knowledgeBaseList = {
@@ -221,6 +222,16 @@ function match(path: string, params: URLSearchParams): unknown {
   if (path === '/v1/notifications') return demoNotificationsPayload()
 
   // --- guardrails -------------------------------------------------------
+  // Fine-tuning: one ready+warm tune and one mid-training, so the page and the
+  // model pickers look real in the demo (writes still hit the read-only message).
+  if (path === '/v1/fine-tuning') return demoFineTuning
+  if (path === '/v1/fine-tuning/jobs') {
+    return {
+      jobs: demoFineTuningJobs,
+      limits: demoFineTuning.limits,
+      usage: demoFineTuning.usage,
+    }
+  }
   if (path === '/v1/guardrails') return demoGuardrails
   if (path === '/v1/guardrails/test') {
     // Parse body from query params for demo

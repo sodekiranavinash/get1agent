@@ -2,6 +2,22 @@
   "layers": [],
   "apps": [
     {
+      "name": "fine-tuning",
+      "group": "ingestion-apis",
+      "dir": "backend/services/fine-tuning",
+      "function_name": "get1agent-prod-fine-tuning",
+      "handler": "handler.lambda_handler",
+      "runtime": "python3.14",
+      "packages": [
+        "core",
+        "data",
+        "retrieval",
+        "ingestion",
+        "prompts"
+      ],
+      "layers": []
+    },
+    {
       "name": "user-api",
       "group": "user-apis",
       "dir": "backend/services/apis/user-api",

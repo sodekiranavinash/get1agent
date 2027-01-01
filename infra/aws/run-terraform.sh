@@ -117,7 +117,7 @@ run_env() {
       need_backend=true
     else
       case "$PROD_TARGETS" in
-        *user_api*|*knowledge_mcp*|*ingestion*|*admin_console*|*code_interpreter*|*http_fetch*|*storage*|*custom_tools*|*mcp_connections*|*browser*|*scheduler*)
+        *user_api*|*knowledge_mcp*|*ingestion*|*admin_console*|*code_interpreter*|*http_fetch*|*storage*|*custom_tools*|*mcp_connections*|*browser*|*scheduler*|*fine_tuning*)
           need_backend=true
           ;;
       esac
@@ -139,6 +139,7 @@ run_env() {
     check_zip "$ROOT/backend/services/mcp/http-fetch/dist/function.zip" "http-fetch" "make -C backend/services/mcp/http-fetch package"
     check_zip "$ROOT/backend/services/mcp/storage/dist/function.zip" "storage" "make -C backend/services/mcp/storage package"
     check_zip "$ROOT/backend/services/mcp/mcp-connections/dist/function.zip" "mcp-connections" "make -C backend/services/mcp/mcp-connections package"
+    check_zip "$ROOT/backend/services/fine-tuning/dist/function.zip" "fine-tuning" "make -C backend/services/fine-tuning package"
 
     # Never let an unset image URI destroy a deployed AgentCore runtime. An empty
     # `agent_worker_image_uri` makes module.agent_runtime plan its container-side

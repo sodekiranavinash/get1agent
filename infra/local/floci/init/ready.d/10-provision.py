@@ -130,6 +130,14 @@ RUNTIME = "python3.14"
 ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/lambda-role"
 SFN_ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/sfn-role"
 
+# Real AWS region for the fine-tuning worker's SageMaker/Bedrock calls. Floci's
+# REGION is the emulator's; SageMaker does not exist there at all.
+AWS_REGION_FOR_TUNING = (
+    os.environ.get("TUNING_AWS_REGION")
+    or os.environ.get("BEDROCK_REGION")
+    or "ap-south-1"
+)
+
 FUNCTIONS = {
     "extract": "get1agent-local-ingestion-extract",
     "embed": "get1agent-local-ingestion-embed",
@@ -148,6 +156,7 @@ FUNCTIONS = {
     "custom_tools": "get1agent-local-custom-tools",
     "browser": "get1agent-local-browser",
     "scheduler": "get1agent-local-scheduler",
+    "fine_tuning": "get1agent-local-fine-tuning",
 }
 
 # Mirrors infra/terraform/envs/prod/api_gateway.tf.
@@ -261,6 +270,15 @@ ROUTES = {
         ("PUT", "/v1/memory/config"),
         ("DELETE", "/v1/memory"),
         ("DELETE", "/v1/memory/records/{id}"),
+        # Fine-tuning (LoRA adapters): bases/limits, estimate, upload, jobs, warm.
+        ("GET", "/v1/fine-tuning"),
+        ("POST", "/v1/fine-tuning/estimate"),
+        ("POST", "/v1/fine-tuning/datasets/presign"),
+        ("GET", "/v1/fine-tuning/jobs"),
+        ("POST", "/v1/fine-tuning/jobs"),
+        ("GET", "/v1/fine-tuning/jobs/{id}"),
+        ("DELETE", "/v1/fine-tuning/jobs/{id}"),
+        ("POST", "/v1/fine-tuning/warm"),
         ("GET", "/v1/agents/{id}/runs"),
         ("GET", "/v1/workflows"),
         ("POST", "/v1/workflows"),
@@ -337,6 +355,12 @@ ROUTES = {
         ("POST", "/v1/admin/users/{userId}/reset"),
         ("GET", "/v1/admin/users/{userId}/limits"),
         ("POST", "/v1/admin/users/{userId}/limits"),
+        # Fine-tuning limits: platform defaults + per-user overrides.
+        ("GET", "/v1/admin/tuning/limits"),
+        ("POST", "/v1/admin/tuning/limits"),
+        ("DELETE", "/v1/admin/tuning/limits"),
+        ("GET", "/v1/admin/users/{userId}/tuning"),
+        ("POST", "/v1/admin/users/{userId}/tuning"),
         ("GET", "/v1/admin/support"),
         ("GET", "/v1/admin/support/{userId}/{ticketId}"),
         ("POST", "/v1/admin/support/{userId}/{ticketId}/reply"),
@@ -629,8 +653,42 @@ def ensure_scheduler_rule(events, function_arn: str) -> None:
         log(f"skipped scheduler rule ({exc.response['Error']['Code']})")
 
 
-# --- lambda ------------------------------------------------------------------
+def ensure_tuning_rule(events, function_arn: str) -> None:
+    """Drive the fine-tuning pipeline once a minute.
 
+    Locally this *is* the state machine: Floci cannot emit SageMaker job events,
+    so the worker polls its own job (`action=advance`) and moves the tune to the
+    next stage. The same rule exists in production as a safety net.
+    """
+    if os.environ.get("ENABLE_LOCAL_TUNING", "true").strip().lower() in {
+        "0",
+        "false",
+        "no",
+    }:
+        log("skipped tuning rule (ENABLE_LOCAL_TUNING=false)")
+        return
+    try:
+        events.put_rule(
+            Name="get1agent-local-tuning-reconcile",
+            ScheduleExpression="rate(1 minute)",
+            State="ENABLED",
+        )
+        events.put_targets(
+            Rule="get1agent-local-tuning-reconcile",
+            Targets=[
+                {
+                    "Id": "fine-tuning-reconcile",
+                    "Arn": function_arn,
+                    "Input": '{"action":"reconcile"}',
+                }
+            ],
+        )
+        log("created EventBridge schedule -> fine-tuning reconcile")
+    except ClientError as exc:
+        log(f"skipped tuning rule ({exc.response['Error']['Code']})")
+
+
+# --- lambda ------------------------------------------------------------------
 
 def ensure_layer(lm, name: str, zip_path: str) -> str:
     log(f"Note: Lambda layers are deprecated (dependencies are bundled per Lambda)")
@@ -934,6 +992,7 @@ def main() -> int:
         f"{ROOT}/backend/services/ingestion/ingestion-graph-extract/dist/function.zip",
         f"{ROOT}/backend/services/ingestion/ingestion-mark-failed/dist/function.zip",
         f"{ROOT}/backend/services/ingestion/ingestion-watchdog/dist/function.zip",
+        f"{ROOT}/backend/services/fine-tuning/dist/function.zip",
     ]
     for path in required:
         if not os.path.exists(path):
@@ -1122,6 +1181,11 @@ def main() -> int:
             "CUSTOM_TOOLS_GENERATE_ASYNC_TIMEOUT_SECONDS", "240"
         ),
         "USER_API_FUNCTION_NAME": FUNCTIONS["user_api"],
+        # Fine-tuning: the upload presign must target the same bucket the worker
+        # writes to (a real bucket when the SageMaker bridge is configured).
+        "TUNING_DATA_BUCKET": os.environ.get("TUNING_DATA_BUCKET", ""),
+        "TUNING_DATA_S3_ENDPOINT": os.environ.get("TUNING_DATA_S3_ENDPOINT", ""),
+        "TUNING_AWS_REGION": AWS_REGION_FOR_TUNING,
         # AI Assistant evaluation: locally the assistant is a compose service, not
         # a Lambda, so the worker calls its local bridge (the same handler, via the
         # `/internal/invoke` route `main.py` exposes for a direct-invoke payload).
@@ -1202,6 +1266,65 @@ def main() -> int:
         memory=256,
     )
     ensure_scheduler_rule(events, scheduler_arn)
+
+    # Fine-tuning: SageMaker is NOT emulated by Floci, so the worker talks to
+    # **real** SageMaker through the service-specific endpoint overrides (the
+    # same trick user-api uses for Bedrock). Credentials come from the host's
+    # ~/.aws, which Floci mounts into every Lambda container.
+    tuning_env = {
+        "DYNAMODB_TABLE": DYNAMODB_TABLE,
+        "DYNAMODB_ENDPOINT_URL": DYNAMODB_ENDPOINT_URL,
+        "S3_BUCKET": BUCKET,
+        "S3_REGION": REGION,
+        # Service-specific overrides win over Floci's global AWS_ENDPOINT_URL.
+        "AWS_ENDPOINT_URL_SAGEMAKER": f"https://sagemaker.{AWS_REGION_FOR_TUNING}.amazonaws.com",
+        "AWS_ENDPOINT_URL_SAGEMAKER_RUNTIME": (
+            f"https://runtime.sagemaker.{AWS_REGION_FOR_TUNING}.amazonaws.com"
+        ),
+        # The dataset, checkpoints and adapter must live in a bucket SageMaker can
+        # read, so S3 is real too (the emulator cannot be mounted by a job).
+        "AWS_ENDPOINT_URL_S3": f"https://s3.{AWS_REGION_FOR_TUNING}.amazonaws.com",
+        # prepare()/evaluate() call a teacher and a judge on real Bedrock;
+        # Floci's bedrock-runtime is a stub that would silently return nothing.
+        "AWS_ENDPOINT_URL_BEDROCK_RUNTIME": (
+            f"https://bedrock-runtime.{AWS_REGION_FOR_TUNING}.amazonaws.com"
+        ),
+        "AWS_REGION": AWS_REGION_FOR_TUNING,
+        "AWS_DEFAULT_REGION": AWS_REGION_FOR_TUNING,
+        "TUNING_MODE": os.environ.get("TUNING_MODE", "fake"),
+        "TUNING_DATA_BUCKET": os.environ.get("TUNING_DATA_BUCKET", ""),
+        "TUNING_DATA_S3_ENDPOINT": os.environ.get("TUNING_DATA_S3_ENDPOINT", ""),
+        "TUNING_TRAIN_IMAGE": os.environ.get("TUNING_TRAIN_IMAGE", ""),
+        "TUNING_TRAIN_ROLE_ARN": os.environ.get("TUNING_TRAIN_ROLE_ARN", ""),
+        "TUNING_TRAIN_SUBMIT_DIR": os.environ.get("TUNING_TRAIN_SUBMIT_DIR", ""),
+        "TUNING_TEACHER_MODEL": os.environ.get(
+            "TUNING_TEACHER_MODEL", "global.amazon.nova-2-lite-v1:0"
+        ),
+        "TUNING_JUDGE_MODEL": os.environ.get(
+            "TUNING_JUDGE_MODEL", "global.amazon.nova-2-lite-v1:0"
+        ),
+        "TUNING_MAX_CHUNKS": os.environ.get("TUNING_MAX_CHUNKS", "60"),
+        "TUNING_STAGE_MIN_SECONDS": os.environ.get("TUNING_STAGE_MIN_SECONDS", "45"),
+        # Real Bedrock for the teacher/judge calls (Floci's is a stub).
+        "BEDROCK_REGION": os.environ.get("BEDROCK_REGION", AWS_REGION_FOR_TUNING),
+    }
+    for family in ("QWEN", "LLAMA", "PHI", "MISTRAL"):
+        for key in (f"TUNING_ENDPOINT_{family}", f"TUNING_BASE_COMPONENT_{family}"):
+            value = os.environ.get(key)
+            if value:
+                tuning_env[key] = value
+    tuning_arn = ensure_function(
+        lm,
+        FUNCTIONS["fine_tuning"],
+        f"{ROOT}/backend/services/fine-tuning/dist/function.zip",
+        handler="handler.lambda_handler",
+        layers=[],
+        environment=tuning_env,
+        # prepare() makes many teacher calls; the cap is the Lambda ceiling.
+        timeout=900,
+        memory=1024,
+    )
+    ensure_tuning_rule(events, tuning_arn)
 
     mcp_arn = ensure_function(
         lm,

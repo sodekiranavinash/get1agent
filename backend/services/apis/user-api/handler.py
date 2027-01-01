@@ -439,6 +439,51 @@ def _validated_model(
     return model
 
 
+TUNED_MODEL_PREFIX = "tuned:"
+
+
+def _validated_tuned_model(sub: str, model: str) -> str:
+    """Validate a ``tuned:<tuneId>`` reference against the caller's tunes.
+
+    A tuned model is one of the caller's own LoRA adapters, so ownership and
+    readiness are checked here (never by trusting the id the client sent). Cold
+    is not an error: a ready tune whose base family is asleep still saves;
+    the runtime warms it on first use.
+    """
+    from data.repositories import tuning as tuning_repo
+
+    tune_id = model[len(TUNED_MODEL_PREFIX) :].strip()
+    if not tune_id:
+        raise ApiError(400, "A tuned model must include a tune id")
+    item = tuning_repo.get_tune(sub, tune_id)
+    if item is None:
+        raise ApiError(400, "That tuned model no longer exists")
+    status = str(item.get("status") or "")
+    if status != "ready":
+        raise ApiError(
+            400,
+            f"That tuned model is {status or 'not ready'} — wait for training to finish",
+        )
+    return f"{TUNED_MODEL_PREFIX}{tune_id}"
+
+
+def _validated_agent_model(
+    value: Any, sub: str, allowed: tuple[str, ...], label: str, default: str
+) -> str:
+    """A platform model, ``auto``, or one of the caller's ready tuned models."""
+    if value is None or str(value).strip() == "":
+        return default
+    model = str(value).strip()
+    if model.lower().startswith(TUNED_MODEL_PREFIX):
+        return _validated_tuned_model(sub, model)
+    if model not in allowed:
+        raise ApiError(
+            400,
+            f"{label} must be one of {list(allowed)} or a ready tuned model",
+        )
+    return model
+
+
 def _parse_tags(raw: Any) -> list[tuple[str, str]]:
     if raw in (None, []):
         return []
@@ -2573,7 +2618,7 @@ def _serialize_guardrail(item: dict[str, Any]) -> dict[str, Any]:
 
 
 
-def _validated_agent_config(value: Any) -> dict[str, Any]:
+def _validated_agent_config(value: Any, sub: str = "") -> dict[str, Any]:
     if value is None:
         value = {}
     if not isinstance(value, dict):
@@ -2607,8 +2652,12 @@ def _validated_agent_config(value: Any) -> dict[str, Any]:
                 400, "Auto model is only available on the platform gateway"
             )
     else:
-        model = _validated_model(
-            value.get("model"), PLATFORM_AGENT_MODELS, "model", SUPPORTED_AGENT_MODELS[0]
+        model = _validated_agent_model(
+            value.get("model"),
+            sub,
+            PLATFORM_AGENT_MODELS,
+            "model",
+            SUPPORTED_AGENT_MODELS[0],
         )
 
     config: dict[str, Any] = {
@@ -2778,7 +2827,7 @@ def _handle_agent_create(claims: dict[str, Any], body: dict[str, Any]) -> dict[s
             agent_id=str(uuid.uuid4()),
             name=name,
             description=_validated_agent_description(body.get("description")),
-            config=_validated_agent_config(body.get("config")),
+            config=_validated_agent_config(body.get("config"), sub),
         )
     except DuplicateAgent as exc:
         raise ApiError(409, f'An agent named "{name}" already exists') from exc
@@ -2805,7 +2854,7 @@ def _handle_agent_update(
             agent_id,
             name=name,
             description=_validated_agent_description(body.get("description")),
-            config=_validated_agent_config(body.get("config")),
+            config=_validated_agent_config(body.get("config"), sub),
         )
     except DuplicateAgent as exc:
         raise ApiError(409, f'An agent named "{name}" already exists') from exc
@@ -4171,7 +4220,7 @@ def _validated_workflow_description(value: Any) -> str:
     return description
 
 
-def _validated_workflow_overrides(value: Any) -> dict[str, Any]:
+def _validated_workflow_overrides(value: Any, sub: str = "") -> dict[str, Any]:
     """Per-workflow overrides for a referenced agent (only changed fields)."""
     if value in (None, {}):
         return {}
@@ -4179,8 +4228,14 @@ def _validated_workflow_overrides(value: Any) -> dict[str, Any]:
         raise ApiError(400, "node.data.overrides must be an object")
     overrides: dict[str, Any] = {}
     if value.get("model") not in (None, ""):
-        overrides["model"] = _validated_model(
-            value.get("model"), PLATFORM_AGENT_MODELS, "override model", SUPPORTED_AGENT_MODELS[0]
+        # A member may run on one of the caller's ready tuned adapters; the
+        # workflow HOST stays a platform model (see the host node validation).
+        overrides["model"] = _validated_agent_model(
+            value.get("model"),
+            sub,
+            PLATFORM_AGENT_MODELS,
+            "override model",
+            SUPPORTED_AGENT_MODELS[0],
         )
     if "prompt" in value and value.get("prompt") is not None:
         prompt = value.get("prompt")
@@ -4226,7 +4281,7 @@ def _schedule_node_value(data: Any) -> dict[str, Any]:
     return _validated_schedule(nested if isinstance(nested, dict) else data)
 
 
-def _validated_workflow_node_data(kind: str, value: Any) -> dict[str, Any]:
+def _validated_workflow_node_data(kind: str, value: Any, sub: str = "") -> dict[str, Any]:
     data = value if isinstance(value, dict) else {}
     if kind == "agent":
         agent_id = str(data.get("agentId") or "").strip()
@@ -4237,7 +4292,7 @@ def _validated_workflow_node_data(kind: str, value: Any) -> dict[str, Any]:
         return {
             "agentId": agent_id,
             "agentName": str(data.get("agentName") or "")[:AGENT_NAME_MAX],
-            "overrides": _validated_workflow_overrides(data.get("overrides")),
+            "overrides": _validated_workflow_overrides(data.get("overrides"), sub),
         }
     if kind == "input":
         # The input card is the workflow's host agent: a starting query, the
@@ -4277,7 +4332,7 @@ def _validated_workflow_node_data(kind: str, value: Any) -> dict[str, Any]:
     }
 
 
-def _validated_workflow_graph(value: Any) -> dict[str, Any]:
+def _validated_workflow_graph(value: Any, sub: str = "") -> dict[str, Any]:
     if value in (None, {}):
         return {"nodes": [], "edges": []}
     if not isinstance(value, dict):
@@ -4306,7 +4361,7 @@ def _validated_workflow_graph(value: Any) -> dict[str, Any]:
         kind = str(node.get("type") or "").strip().lower()
         if kind not in WORKFLOW_NODE_KINDS:
             raise ApiError(400, f"Node type must be one of {list(WORKFLOW_NODE_KINDS)}")
-        data = _validated_workflow_node_data(kind, node.get("data"))
+        data = _validated_workflow_node_data(kind, node.get("data"), sub)
         if kind == "agent":
             agent_ids.append(data["agentId"])
         clean_nodes.append(
@@ -4339,14 +4394,14 @@ def _validated_workflow_graph(value: Any) -> dict[str, Any]:
     return {"nodes": clean_nodes, "edges": clean_edges}
 
 
-def _validated_workflow_config(value: Any) -> dict[str, Any]:
+def _validated_workflow_config(value: Any, sub: str = "") -> dict[str, Any]:
     if value is None:
         value = {}
     if not isinstance(value, dict):
         raise ApiError(400, "config must be an object")
 
     mode = _validated_enum(value.get("mode"), WORKFLOW_MODES, "mode", "graph")
-    graph = _validated_workflow_graph(value)
+    graph = _validated_workflow_graph(value, sub)
     nodes = graph["nodes"]
     agent_node_ids = [node["id"] for node in nodes if node["type"] == "agent"]
     input_nodes = [node for node in nodes if node["type"] == "input"]
@@ -4482,7 +4537,7 @@ def _handle_workflow_create(claims: dict[str, Any], body: dict[str, Any]) -> dic
             workflow_id=str(uuid.uuid4()),
             name=name,
             description=_validated_workflow_description(body.get("description")),
-            config=_validated_workflow_config(body.get("config")),
+            config=_validated_workflow_config(body.get("config"), sub),
         )
     except DuplicateWorkflow as exc:
         raise ApiError(409, f'A workflow named "{name}" already exists') from exc
@@ -4509,7 +4564,7 @@ def _handle_workflow_update(
             workflow_id,
             name=name,
             description=_validated_workflow_description(body.get("description")),
-            config=_validated_workflow_config(body.get("config")),
+            config=_validated_workflow_config(body.get("config"), sub),
         )
     except DuplicateWorkflow as exc:
         raise ApiError(409, f'A workflow named "{name}" already exists') from exc
@@ -7013,6 +7068,8 @@ def _route(
         return _route_notifications(claims, method, segments[2:], query)
     if segments[:2] == ["v1", "memory"]:
         return _route_memory(claims, method, segments[2:], body, query)
+    if segments[:2] == ["v1", "fine-tuning"]:
+        return _route_fine_tuning(claims, method, segments[2:], body)
     if segments[:2] == ["v1", "user"]:
         return _route_user(claims, method, segments[2:], body)
     if segments[:2] == ["v1", "ai-assistant"]:
@@ -7463,6 +7520,464 @@ def _route_workflows(
         raise ApiError(405, f"Method not allowed: {method}")
 
     raise ApiError(404, "Not found")
+
+
+def _route_fine_tuning(
+    claims: dict[str, Any],
+    method: str,
+    rest: list[str],
+    body: dict[str, Any],
+):
+    """Fine-tuning: bases, estimate, jobs, dataset upload, warm lifecycle.
+
+    Mounted at ``/v1/fine-tuning``. Limits are resolved per request (platform
+    default < per-user override), so an admin's change applies immediately.
+    """
+    if not rest or rest == ["bases"]:
+        if method == "GET":
+            return _handle_tuning_overview(claims)
+        raise ApiError(405, f"Method not allowed: {method}")
+
+    if rest == ["estimate"]:
+        if method == "POST":
+            return _handle_tuning_estimate(claims, body)
+        raise ApiError(405, f"Method not allowed: {method}")
+
+    if rest == ["datasets", "presign"]:
+        if method == "POST":
+            return _handle_tuning_presign(claims, body)
+        raise ApiError(405, f"Method not allowed: {method}")
+
+    if rest == ["jobs"]:
+        if method == "GET":
+            return _handle_tuning_job_list(claims)
+        if method == "POST":
+            return _handle_tuning_job_create(claims, body)
+        raise ApiError(405, f"Method not allowed: {method}")
+
+    if rest == ["warm"]:
+        if method == "POST":
+            return _handle_tuning_warm(claims, body)
+        raise ApiError(405, f"Method not allowed: {method}")
+
+    if len(rest) == 2 and rest[0] == "jobs":
+        if method == "GET":
+            return _handle_tuning_job_detail(claims, rest[1])
+        if method == "DELETE":
+            return _handle_tuning_job_cancel(claims, rest[1])
+        raise ApiError(405, f"Method not allowed: {method}")
+
+    raise ApiError(404, "Not found")
+
+
+def _tuning_limits_for(sub: str) -> dict[str, Any]:
+    from data.repositories import tuning as tuning_repo
+
+    return tuning_repo.effective_limits(sub)
+
+
+def _handle_tuning_overview(claims: dict[str, Any]) -> dict[str, Any]:
+    """Everything the Fine-tuning page and the model pickers need in one read.
+
+    One request keeps the picker honest: warmth, limits and usage come from the
+    same snapshot, so a model cannot be offered as warm while the ledger says the
+    allowance is spent.
+    """
+    from core import tuning as tuning_core
+    from data.repositories import tuning as tuning_repo
+
+    profile = get_or_create_user(claims)
+    sub = profile["userId"]
+    limits = _tuning_limits_for(sub)
+    usage = tuning_repo.get_usage(sub)
+
+    warm_by_family = {item["family"]: item for item in tuning_repo.list_warm()}
+    families = sorted({base["family"] for base in tuning_core.BASES})
+    warm = {
+        family: warm_by_family.get(
+            family, {"family": family, "warm": False, "copies": 0, "warmUntil": None}
+        )
+        for family in families
+    }
+    jobs = tuning_repo.list_tunes(sub, limit=100)
+
+    return _json(
+        200,
+        {
+            "bases": [
+                {
+                    **base,
+                    "warm": bool(warm.get(base["family"], {}).get("warm")),
+                }
+                for base in tuning_core.BASES
+            ],
+            # Carried here so a model picker needs one read, not a second list
+            # call for every dropdown it opens.
+            "jobs": [
+                {
+                    "tuneId": item.get("tuneId"),
+                    "name": item.get("name"),
+                    "family": item.get("family"),
+                    "baseId": item.get("baseId"),
+                    "status": item.get("status"),
+                }
+                for item in jobs
+            ],
+            "presets": [
+                {"id": key, **spec, "default": key == tuning_core.DEFAULT_PRESET}
+                for key, spec in tuning_core.PRESETS.items()
+            ],
+            "limits": limits,
+            "usage": {
+                **usage,
+                "trainingsRemaining": max(
+                    0, limits["maxTrainingsPerMonth"] - usage["trainingsThisMonth"]
+                ),
+                "warmMinutesRemaining": max(
+                    0, limits["maxWarmMinutesPerMonth"] - usage["warmMinutesThisMonth"]
+                ),
+                "tunedTokensRemaining": max(
+                    0, limits["maxTunedTokensPerMonth"] - usage["tunedTokensThisMonth"]
+                ),
+            },
+            "warm": warm,
+            "serverTime": now_iso(),
+        },
+    )
+
+
+def _handle_tuning_estimate(claims: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Time/cost estimate shown before the user commits (no GPU is touched)."""
+    from core import tuning as tuning_core
+
+    profile = get_or_create_user(claims)
+    limits = _tuning_limits_for(profile["userId"])
+
+    base_id = str(body.get("baseId") or "").strip().lower()
+    if tuning_core.base(base_id) is None:
+        raise ApiError(400, "Unknown base model")
+
+    try:
+        bytes_uploaded = int(body.get("sizeBytes") or 0)
+    except (TypeError, ValueError) as exc:
+        raise ApiError(400, "sizeBytes must be a number") from exc
+    # ~4 characters per token for English prose; the exact count comes from
+    # Prepare. The estimate only has to be close enough to price the run.
+    tokens = int(body.get("tokens") or 0) or int(min(bytes_uploaded, limits["maxUploadBytes"]) * 0.25)
+
+    preset = tuning_core.clamp_preset(body.get("preset"), limits)
+    epochs = min(int(body.get("epochs") or 1), limits["maxEpochs"])
+    estimate = tuning_core.estimate_train(
+        tokens=tokens, preset=preset, base_id=base_id, epochs=epochs
+    )
+    return _json(
+        200,
+        {
+            **estimate,
+            "requestedPreset": body.get("preset") or tuning_core.DEFAULT_PRESET,
+            "estimatedPairs": max(1, int(estimate["tokens"]) // 350),
+            "limits": limits,
+            "blocked": _tuning_blockers(limits, tokens),
+        },
+    )
+
+
+def _tuning_blockers(limits: dict[str, Any], tokens: int) -> list[str]:
+    blockers: list[str] = []
+    if tokens < 2000:
+        blockers.append("The document is too small to teach anything — add more content.")
+    return blockers
+
+
+def _handle_tuning_presign(claims: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Presigned PUT for the training file; the API never proxies the bytes."""
+    profile = get_or_create_user(claims)
+    sub = profile["userId"]
+    limits = _tuning_limits_for(sub)
+
+    file_name = _safe_filename(str(body.get("fileName") or ""))
+    if not file_name or file_name == "file":
+        raise ApiError(400, "fileName is required")
+    content_type = str(body.get("contentType") or "").strip() or "application/octet-stream"
+    try:
+        size = int(body.get("sizeBytes") or 0)
+    except (TypeError, ValueError) as exc:
+        raise ApiError(400, "sizeBytes must be a number") from exc
+    if size <= 0:
+        raise ApiError(400, "sizeBytes must be greater than zero")
+    if size > int(limits["maxUploadBytes"]):
+        raise ApiError(
+            400,
+            f"File is larger than your limit of "
+            f"{int(limits['maxUploadBytes']) // (1024 * 1024)} MB",
+        )
+
+    tune_id = f"tune_{uuid.uuid4().hex[:16]}"
+    key = f"tuning/{sub}/{tune_id}/dataset/raw/{file_name}"
+    upload_url = _tuning_presign(key, content_type)
+    return _json(
+        201,
+        {
+            "tuneId": tune_id,
+            "key": key,
+            "uploadUrl": upload_url,
+            "contentType": content_type,
+            "expiresIn": PRESIGN_EXPIRES_SECONDS,
+        },
+    )
+
+
+def _tuning_presign(key: str, content_type: str) -> str:
+    """Presign a tuning upload, honouring the local real-bucket bridge.
+
+    Under Floci the platform bucket is emulated but SageMaker is real, so the
+    dataset must live in a real bucket for a training job to read it. Setting
+    ``TUNING_DATA_BUCKET`` switches only the tuning prefix; knowledge uploads and
+    everything else keep using the platform bucket.
+    """
+    data_bucket = os.environ.get("TUNING_DATA_BUCKET", "").strip()
+    if not data_bucket:
+        return _storage().presign_put(key, content_type, PRESIGN_EXPIRES_SECONDS)
+    import boto3
+
+    endpoint = os.environ.get("TUNING_DATA_S3_ENDPOINT", "").strip()
+    client = (
+        boto3.client("s3", endpoint_url=endpoint) if endpoint else boto3.client("s3")
+    )
+    return client.generate_presigned_url(
+        "put_object",
+        Params={"Bucket": data_bucket, "Key": key, "ContentType": content_type},
+        ExpiresIn=PRESIGN_EXPIRES_SECONDS,
+    )
+
+
+def _handle_tuning_job_list(claims: dict[str, Any]) -> dict[str, Any]:
+    from data.repositories import tuning as tuning_repo
+
+    profile = get_or_create_user(claims)
+    sub = profile["userId"]
+    return _json(
+        200,
+        {
+            "jobs": [_tuning_job_view(item) for item in tuning_repo.list_tunes(sub)],
+            "limits": _tuning_limits_for(sub),
+            "usage": tuning_repo.get_usage(sub),
+        },
+    )
+
+
+def _handle_tuning_job_create(claims: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Create one tune. Nothing reaches a GPU unless every limit allows it."""
+    from core import tuning as tuning_core
+    from data.repositories import tuning as tuning_repo
+
+    profile = get_or_create_user(claims)
+    sub = profile["userId"]
+    limits = _tuning_limits_for(sub)
+
+    base_id = str(body.get("baseId") or "").strip().lower()
+    model = tuning_core.base(base_id)
+    if model is None:
+        raise ApiError(400, "Unknown base model")
+    if model["tier"] == "quality" and str(body.get("tier") or "small") != "quality":
+        pass  # tier follows the base; no separate gate
+
+    usage = tuning_repo.get_usage(sub)
+    if usage["trainingsThisMonth"] >= int(limits["maxTrainingsPerMonth"]):
+        raise ApiError(
+            429,
+            f"Monthly limit reached: {limits['maxTrainingsPerMonth']} training runs. "
+            "An admin can raise this on the Users page.",
+        )
+    active = tuning_repo.count_active_adapters(sub)
+    if active >= int(limits["maxActiveAdapters"]):
+        raise ApiError(
+            429,
+            f"You already have {active} active tuned models (limit "
+            f"{limits['maxActiveAdapters']}). Delete one to train another.",
+        )
+
+    key = str(body.get("key") or "").strip()
+    if not key or not key.startswith(f"tuning/{sub}/"):
+        raise ApiError(400, "Upload the training file first")
+
+    try:
+        size = int(body.get("sizeBytes") or 0)
+    except (TypeError, ValueError) as exc:
+        raise ApiError(400, "sizeBytes must be a number") from exc
+    if size <= 0 or size > int(limits["maxUploadBytes"]):
+        raise ApiError(400, "Training file is missing or too large")
+
+    preset = tuning_core.clamp_preset(body.get("preset"), limits)
+    epochs = max(1, min(int(body.get("epochs") or 1), int(limits["maxEpochs"])))
+    tokens = int(body.get("tokens") or 0) or int(size * 0.25)
+    estimate = tuning_core.estimate_train(
+        tokens=tokens, preset=preset, base_id=base_id, epochs=epochs
+    )
+
+    tune_id = f"tune_{uuid.uuid4().hex[:16]}"
+    name = str(body.get("name") or "").strip() or str(body.get("fileName") or "Untitled tune")
+    item = tuning_repo.create_tune(
+        sub,
+        tune_id=tune_id,
+        name=name[:80],
+        base_id=base_id,
+        family=model["family"],
+        tier=model["tier"],
+        preset=preset,
+        epochs=epochs,
+        dataset={
+            "s3Key": key,
+            "fileName": str(body.get("fileName") or "")[:200],
+            "bytes": size,
+            "tokens": tokens,
+            "format": str(body.get("format") or "auto"),
+        },
+        estimate=estimate,
+    )
+
+    tuning_repo.bump_usage(sub, trainings=1)
+    tuning_repo.append_event(
+        sub,
+        tune_id,
+        message=f"Queued on {model['label']} ({preset}, {estimate['steps']} steps).",
+        kind="queued",
+    )
+    started = _start_tuning_execution(sub, tune_id)
+    if started:
+        tuning_repo.append_event(sub, tune_id, message="Training pipeline started.")
+        item = tuning_repo.update_tune(sub, tune_id, status="preparing", stage="preparing") or item
+    else:
+        tuning_repo.append_event(
+            sub,
+            tune_id,
+            message="Queued. Training runs once the pipeline is deployed.",
+            kind="warning",
+        )
+
+    return _json(201, _tuning_job_view(item))
+
+
+def _handle_tuning_job_detail(claims: dict[str, Any], tune_id: str) -> dict[str, Any]:
+    from data.repositories import tuning as tuning_repo
+
+    profile = get_or_create_user(claims)
+    sub = profile["userId"]
+    item = tuning_repo.get_tune(sub, tune_id)
+    if item is None:
+        raise ApiError(404, "Tune not found")
+    return _json(
+        200,
+        {
+            **_tuning_job_view(item),
+            "events": tuning_repo.list_events(sub, tune_id),
+            "warm": tuning_repo.get_warm(str(item.get("family") or "")),
+        },
+    )
+
+
+def _handle_tuning_job_cancel(claims: dict[str, Any], tune_id: str) -> dict[str, Any]:
+    from data.repositories import tuning as tuning_repo
+
+    profile = get_or_create_user(claims)
+    sub = profile["userId"]
+    item = tuning_repo.get_tune(sub, tune_id)
+    if item is None:
+        raise ApiError(404, "Tune not found")
+    if item.get("status") in {"training", "packaging", "registering"}:
+        # The state machine owns cleanup (stop job, delete adapter component).
+        tuning_repo.append_event(sub, tune_id, message="Cancellation requested.", kind="warning")
+    tuning_repo.delete_tune(sub, tune_id)
+    return _json(200, {"ok": True, "tuneId": tune_id})
+
+
+def _handle_tuning_warm(claims: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Warm / extend / cool one base family, inside the user's warm allowance."""
+    from core import tuning as tuning_core
+    from data.repositories import tuning as tuning_repo
+
+    profile = get_or_create_user(claims)
+    sub = profile["userId"]
+    limits = _tuning_limits_for(sub)
+
+    family = str(body.get("family") or "").strip().lower()
+    families = {base["family"] for base in tuning_core.BASES}
+    if family not in families:
+        raise ApiError(400, "Unknown base family")
+
+    action = str(body.get("action") or "warm").strip().lower()
+    if action == "cool":
+        state = tuning_repo.cool(family)
+        return _json(200, {"warm": state, "limits": limits})
+
+    usage = tuning_repo.get_usage(sub)
+    remaining = int(limits["maxWarmMinutesPerMonth"]) - int(usage["warmMinutesThisMonth"])
+    if remaining <= 0:
+        raise ApiError(
+            429,
+            "Monthly warm-up allowance is used up. An admin can raise it, or run a "
+            "platform model until it resets.",
+        )
+
+    session_cap = int(limits["maxWarmSessionMinutes"])
+    requested = int(body.get("minutes") or min(30, session_cap))
+    minutes = max(1, min(requested, session_cap, remaining))
+    before = tuning_repo.get_warm(family)
+    state = tuning_repo.warm_up(
+        family, minutes=minutes, session_cap=session_cap, user_id=sub
+    )
+    billed = max(
+        0,
+        int(state.get("warmMinutesMonth") or 0) - int(before.get("warmMinutesMonth") or 0),
+    )
+    if billed:
+        tuning_repo.bump_usage(sub, warm_minutes=billed)
+    return _json(200, {"warm": state, "limits": limits, "billedMinutes": billed})
+
+
+def _start_tuning_execution(sub: str, tune_id: str) -> bool:
+    """Start the Step Functions pipeline when one is configured.
+
+    Absent outside a deployed environment (and in the local stack), where the
+    tune stays ``queued`` with an explicit event instead of pretending to train.
+    """
+    arn = os.environ.get("TUNING_STATE_MACHINE_ARN", "").strip()
+    if not arn:
+        return False
+    try:
+        import boto3
+
+        client = boto3.client("stepfunctions")
+        client.start_execution(
+            stateMachineArn=arn,
+            name=f"tune-{tune_id}",
+            input=json.dumps({"userId": sub, "tuneId": tune_id}),
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001 - a queue failure must be visible, not fatal
+        print(f"fine-tuning: could not start execution: {exc!r}", file=sys.stderr)
+        return False
+
+
+def _tuning_job_view(item: dict[str, Any]) -> dict[str, Any]:
+    """Public shape of a tune (never leaks S3 keys of other tenants)."""
+    return {
+        "tuneId": item.get("tuneId"),
+        "name": item.get("name"),
+        "status": item.get("status"),
+        "stage": item.get("stage"),
+        "baseId": item.get("baseId"),
+        "family": item.get("family"),
+        "tier": item.get("tier"),
+        "preset": item.get("preset"),
+        "epochs": item.get("epochs"),
+        "dataset": item.get("dataset") or {},
+        "estimate": item.get("estimate") or {},
+        "metrics": item.get("metrics") or {},
+        "createdAt": item.get("createdAt"),
+        "updatedAt": item.get("updatedAt"),
+        "error": item.get("error"),
+    }
 
 
 def lambda_handler(event: dict[str, Any], _context) -> dict[str, Any]:

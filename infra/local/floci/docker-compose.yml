@@ -200,6 +200,30 @@ services:
       # Registries (optional overrides; code defaults apply when blank).
       MCP_REGISTRY_URL: ${MCP_REGISTRY_URL:-https://registry.modelcontextprotocol.io}
       SKILLS_REGISTRY_URL: ${SKILLS_REGISTRY_URL:-https://api.claude-plugins.dev}
+      # Fine-tuning (LoRA adapters). SageMaker is real when configured; fake mode
+      # is the offline default so the API, stages, warm ledger and UI work with
+      # no GPU. Set TUNING_MODE=sagemaker + the role/image/endpoint vars to use
+      # real SageMaker (see docs/design/fine-tuning-spike.md).
+      TUNING_MODE: ${TUNING_MODE:-fake}
+      TUNING_SERVE_MODE: ${TUNING_SERVE_MODE:-fake}
+      TUNING_AWS_REGION: ${TUNING_AWS_REGION:-ap-south-1}
+      TUNING_DATA_BUCKET: ${TUNING_DATA_BUCKET:-}
+      TUNING_DATA_S3_ENDPOINT: ${TUNING_DATA_S3_ENDPOINT:-}
+      TUNING_TRAIN_IMAGE: ${TUNING_TRAIN_IMAGE:-}
+      TUNING_TRAIN_ROLE_ARN: ${TUNING_TRAIN_ROLE_ARN:-}
+      TUNING_TRAIN_SUBMIT_DIR: ${TUNING_TRAIN_SUBMIT_DIR:-}
+      TUNING_TEACHER_MODEL: ${TUNING_TEACHER_MODEL:-global.amazon.nova-2-lite-v1:0}
+      TUNING_JUDGE_MODEL: ${TUNING_JUDGE_MODEL:-global.amazon.nova-2-lite-v1:0}
+      TUNING_ENDPOINT_QWEN: ${TUNING_ENDPOINT_QWEN:-}
+      TUNING_ENDPOINT_LLAMA: ${TUNING_ENDPOINT_LLAMA:-}
+      TUNING_ENDPOINT_PHI: ${TUNING_ENDPOINT_PHI:-}
+      TUNING_ENDPOINT_MISTRAL: ${TUNING_ENDPOINT_MISTRAL:-}
+      TUNING_BASE_COMPONENT_QWEN: ${TUNING_BASE_COMPONENT_QWEN:-}
+      TUNING_BASE_COMPONENT_LLAMA: ${TUNING_BASE_COMPONENT_LLAMA:-}
+      TUNING_BASE_COMPONENT_PHI: ${TUNING_BASE_COMPONENT_PHI:-}
+      TUNING_BASE_COMPONENT_MISTRAL: ${TUNING_BASE_COMPONENT_MISTRAL:-}
+      TUNING_STAGE_MIN_SECONDS: ${TUNING_STAGE_MIN_SECONDS:-45}
+      ENABLE_LOCAL_TUNING: ${ENABLE_LOCAL_TUNING:-true}
       # Scheduler + watchdog rules (AgentCore is not emulated locally; leave off).
       ENABLE_LOCAL_SCHEDULER: ${ENABLE_LOCAL_SCHEDULER:-false}
       ENABLE_LOCAL_WATCHDOG: ${ENABLE_LOCAL_WATCHDOG:-false}
@@ -247,6 +271,12 @@ services:
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      # Fine-tuning runtime: fake serving points the SigV4 OpenAI client at the
+      # local mock vLLM (`tools/mock_vllm.py`) with no GPU.
+      TUNING_SERVE_MODE: ${TUNING_SERVE_MODE:-fake}
+      TUNING_FAKE_BASE_URL: ${TUNING_FAKE_BASE_URL:-http://host.docker.internal:8099/v1}
+      TUNING_WARM_BUDGET_SECONDS: ${TUNING_WARM_BUDGET_SECONDS:-240}
+      TUNING_WARM_MINUTES: ${TUNING_WARM_MINUTES:-30}
     volumes:
       # Live host AWS credentials for the real Bedrock/X-Ray calls. Read-only.
       - ${HOME}/.aws:/root/.aws:ro

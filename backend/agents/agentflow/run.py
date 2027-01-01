@@ -46,6 +46,7 @@ from agentflow.models import (
 from agentflow.observability import flush, run_trace, trace_identity
 from agentflow.planner import build_plan, ensure_knowledge_plan, execution_input
 from agentflow.provider import record_provider_usage, resolve_model_provider
+from agentflow import tuning as tuning_runtime
 from agentflow.prompts import build_system_prompt
 from agentflow.sessions import build_session_manager
 from agentflow.store import load_agent, resolve_knowledge_bases, resolve_skills
@@ -316,7 +317,17 @@ async def run_agent_stream(payload: Any, context: Any) -> AsyncIterator[dict[str
             provider_secret_id = str(payload.get("providerSecretId") or "").strip()
         else:
             provider_secret_id = str(agent_config.get("providerSecretId") or "").strip()
-        if provider_secret_id:
+
+        # A tuned model is one of the caller's LoRA adapters. It is resolved
+        # before the provider block because `tuned:<id>` must never reach
+        # `resolve_model_id`, which would silently swap in a platform model.
+        tuned: dict[str, object] | None = None
+        if tuning_runtime.is_tuned_model(requested_model):
+            tuned = tuning_runtime.resolve_tuned_model(user_id, requested_model)
+            provider_secret_id = ""
+            provider = None
+            resolved_model = str(requested_model).strip()
+        elif provider_secret_id:
             # "Auto" is a platform-gateway concept: a user provider has its own
             # model, so drop the sentinel and use the provider's default.
             if is_auto_model(requested_model):
@@ -345,7 +356,7 @@ async def run_agent_stream(payload: Any, context: Any) -> AsyncIterator[dict[str
         # application budget is spent; a run on the user's own provider key is
         # always allowed, but planning (which uses the platform key) is skipped
         # for an over-budget user so the app spends nothing on them.
-        platform_run = provider is None
+        platform_run = provider is None and tuned is None
         try:
             budget = quotas.get_budget(user_id)
             budget_ok = not budget.exceeded
@@ -392,7 +403,7 @@ async def run_agent_stream(payload: Any, context: Any) -> AsyncIterator[dict[str
         # guardrails do not apply.
         resolved_guardrail = (
             None
-            if provider
+            if (provider or tuned)
             else resolve_guardrail(
                 agent_config.get("guardrail"),
                 default=load_default_guardrail(user_id),
@@ -492,8 +503,38 @@ async def run_agent_stream(payload: Any, context: Any) -> AsyncIterator[dict[str
         guard = build_guard(policy.build_evaluator())
 
         # Bound tool output sent to the model (the session keeps the full data).
+        tuned_model = None
+        if tuned is not None:
+            # A cold family answers nothing until its base has a copy, so this is
+            # a visible wait, never a silent delay before the first token.
+            if not tuning_runtime.warm_state(str(tuned["family"])).get("warm"):
+                warming_event = {
+                    "type": "tuning.warming",
+                    "family": tuned["family"],
+                    "name": tuned["name"],
+                    "etaSeconds": tuning_runtime.WARM_BUDGET_SECONDS,
+                }
+                _record(recorded, warming_event)
+                yield warming_event
+                tuning_runtime.request_warm(
+                    str(tuned["family"]),
+                    minutes=int(os.environ.get("TUNING_WARM_MINUTES") or "30"),
+                )
+            state = await tuning_runtime.wait_until_warm(str(tuned["family"]))
+            ready_event = {
+                "type": "tuning.warm",
+                "family": tuned["family"],
+                "copies": state.get("copies"),
+                "warmUntil": state.get("warmUntil"),
+            }
+            _record(recorded, ready_event)
+            yield ready_event
+            tuned_model = tuning_runtime.build_tuned_model(tuned)
+
         model = TruncatingModel(
-            build_model(
+            tuned_model
+            if tuned_model is not None
+            else build_model(
                 config,
                 resolved_model,
                 conversation_id,
@@ -923,6 +964,10 @@ async def run_agent_stream(payload: Any, context: Any) -> AsyncIterator[dict[str
         # before any model call must not count) and never on the platform path.
         if provider is not None and provider_secret_id and user_id:
             record_provider_usage(user_id, provider_secret_id, run_usage, resolved_model)
+        elif tuned is not None and user_id:
+            # Tuned runs are metered in warm GPU-minutes, never per token, so
+            # this records usage for the dashboard without charging twice.
+            tuning_runtime.record_tuned_usage(user_id, run_usage)
         elif platform_run and user_id:
             # Charge the platform-gateway run to the user's application budget.
             try:

@@ -1,0 +1,17 @@
+[project]
+name = "get1agent-fine-tuning"
+version = "0.1.0"
+description = "Fine-tuning pipeline: QLoRA on SageMaker, adapter inference components"
+requires-python = ">=3.14"
+dependencies = [
+    "boto3>=1.43.31",
+    # Prepare extracts the uploaded document with the shared ingestion extractors
+    # (PDF/DOCX/XLSX), so the same native parser wheels ship in this Lambda too.
+    # <2 keeps the classic PyMuPDF wheel (no layout/ONNX extras) and matches
+    # the ingestion-extract bundle (~30 MB zipped vs 127 MB).
+    "pymupdf>=1.24.0,<2",
+    "python-docx>=1.1.0",
+    "openpyxl>=3.1.0",
+    "python-dateutil>=2.8.2",
+    "tzdata>=2024.1",
+]

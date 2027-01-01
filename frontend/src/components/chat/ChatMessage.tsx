@@ -73,6 +73,7 @@ export function ChatMessage({
             <RunTimeline
               plan={turn.plan}
               planning={turn.planning}
+              tuningWarming={turn.tuningWarming}
               skills={turn.skills}
               memory={turn.memory}
               attachments={turn.attachments}

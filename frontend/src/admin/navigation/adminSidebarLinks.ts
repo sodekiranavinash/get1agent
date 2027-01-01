@@ -9,6 +9,7 @@ import {
   Plug,
   Server,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   type LucideIcon,
 } from 'lucide-react'
@@ -29,6 +30,9 @@ export const MCP_TOOLS_PATH = '/admin/mcp-tools'
 
 /** Admin route for AI-credit management. */
 export const ADMIN_USERS_PATH = '/admin/users'
+
+/** Admin route for fine-tuning limits (platform defaults + per-user overrides). */
+export const ADMIN_TUNING_PATH = '/admin/tuning'
 
 /** Admin route for the support inbox. */
 export const ADMIN_SUPPORT_PATH = '/admin/support'
@@ -135,6 +139,13 @@ export function buildAdminLinks(tools?: McpTool[]): SidebarLink[] {
       label: 'AI Credits',
       tooltip: 'AI Credits',
       icon: Coins,
+      section: 'admin',
+    },
+    {
+      to: ADMIN_TUNING_PATH,
+      label: 'Fine-tuning',
+      tooltip: 'Fine-tuning limits: defaults and per-user overrides',
+      icon: SlidersHorizontal,
       section: 'admin',
     },
     {

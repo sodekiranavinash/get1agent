@@ -439,6 +439,7 @@ function SubQueryGroup({
 export function RunTimeline({
   plan,
   planning,
+  tuningWarming,
   skills = [],
   memory = [],
   attachments = [],
@@ -451,6 +452,8 @@ export function RunTimeline({
 }: {
   plan: ChatPlan | null
   planning: boolean
+  /** Present while a tuned model's base family is being warmed for this run. */
+  tuningWarming?: { family: string; name?: string; etaSeconds?: number }
   /** Skills folded into the system prompt for this run (not tools). */
   skills?: AgentSkillRef[]
   /** Long-term memory records injected into this run's model calls. */
@@ -478,6 +481,7 @@ export function RunTimeline({
   if (
     !plan &&
     !planning &&
+    !tuningWarming &&
     skills.length === 0 &&
     memory.length === 0 &&
     attachments.length === 0
@@ -489,7 +493,11 @@ export function RunTimeline({
     .filter((subQuery) => subQuery.todos.length > 0)
   const todos = subQueries.flatMap((subQuery) => subQuery.todos)
   const doneCount = todos.filter((todo) => todo.status === 'done').length
-  const label = planning && !plan ? 'Planning' : meta.label
+  const label = tuningWarming
+    ? `Warming ${tuningWarming.name ?? tuningWarming.family}…`
+    : planning && !plan
+      ? 'Planning'
+      : meta.label
 
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-surface">

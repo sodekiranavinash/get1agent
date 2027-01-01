@@ -9,6 +9,7 @@ prompts/
   workflow/       multi-agent host / member orchestration
   ai-assistant/   the in-product assistant: rules, scaffolds, classifier
   evals/          LLM-judge rubrics
+  fine-tuning/    dataset pair synthesis + judge prompts
   ingestion/      knowledge-graph extraction
   custom-tools/   MCP tool generator
   vault/          provider connectivity probe

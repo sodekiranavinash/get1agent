@@ -494,6 +494,66 @@ class HostConfigTests(unittest.TestCase):
             )
 
 
+class TunedMemberTests(unittest.TestCase):
+    def test_a_tuned_member_uses_its_adapter_endpoint(self) -> None:
+        from agentflow.config import load_config
+        from workflow.build import build_node_agents
+
+        target = {
+            "tuneId": "tune_abc",
+            "name": "Voice",
+            "family": "qwen",
+            "baseId": "qwen3-4b",
+            "endpoint": "tuned-qwen",
+            "inferenceComponent": "tune-tune_abc",
+            "baseComponent": "qwen-base",
+            "servedModel": "Qwen/Qwen3-4B-Instruct-2507",
+        }
+        spec = {
+            "nodeId": "tuned-agent",
+            "agentId": "a1",
+            "agentName": "Tuned",
+            "description": "",
+            "config": {
+                "prompt": "Answer in the trained voice.",
+                "model": "tuned:tune_abc",
+                "knowledgeBaseIds": [],
+                "skillIds": [],
+                "servers": [],
+            },
+        }
+        with (
+            mock.patch("workflow.build.resolve_model_provider", return_value=None),
+            mock.patch(
+                "workflow.build.tuning_runtime.resolve_tuned_model", return_value=target
+            ) as resolve,
+            mock.patch(
+                "workflow.build.tuning_runtime.build_tuned_model", return_value="tuned-model"
+            ) as build_tuned,
+            mock.patch("workflow.build.build_model") as build_model,
+            mock.patch("workflow.build.resolve_knowledge_bases", return_value=[]),
+            mock.patch("workflow.build.resolve_skills", return_value=[]),
+            mock.patch("workflow.build.resolve_guardrail", return_value=None),
+            mock.patch("workflow.build.build_tools", return_value=[]),
+            mock.patch("workflow.build.build_skills_plugin", return_value=None),
+            mock.patch("strands.Agent"),
+        ):
+            built = build_node_agents(
+                load_config(),
+                "u_1",
+                "c1",
+                {"mode": "graph"},
+                {"n": 0},
+                specs=[spec],
+                tuned_by_node={"tuned-agent": target},
+            )
+        self.assertEqual(built[0]["model"], "tuned:tune_abc")
+        build_tuned.assert_called_once_with(target)
+        build_model.assert_not_called()
+        # The run resolves the warm target before building the nodes.
+        self.assertEqual(resolve.call_count, 0)
+
+
 class PlannerModelTests(unittest.TestCase):
     def test_the_planner_uses_the_chosen_model(self) -> None:
         from agentflow.config import load_config

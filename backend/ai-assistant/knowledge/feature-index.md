@@ -34,11 +34,12 @@ Each row is a real page in the product, with the route to open it.
 - **Dashboard** — open it at `/dashboard`. Workspace KPIs — agents, workflows, 30-day tokens, AI credits, recent runs and quick actions.
 - **Docs** — open it at `/docs`. The full in-app documentation, grouped by area.
 - **Evaluations** — open it at `/evaluations`. RAGAS scoring of a knowledge base over a golden dataset: retriever and generator metrics.
+- **Fine-tuning** — open it at `/fine-tuning`. Train a private LoRA adapter
 - **Guardrails** — open it at `/guardrails`. Bedrock guardrails that filter prompts and answers.
-- **Knowledge** — open it at `/knowledge-bases`. Create a knowledge base, upload documents, and watch them extract, embed and index until ready.
 
 ## Feature index — every page in the workspace
 
+- **Knowledge** — open it at `/knowledge-bases`. Create a knowledge base, upload documents, and watch them extract, embed and index until ready.
 - **MCP Builder** — open it at `/mcp-builder`. Build your own Python tool by chatting, then test it against a generated argument form.
 - **Callback** — open it at `/mcp/callback`.
 - **Memory** — open it at `/memory`. What your agents remember about you, and the switch to forget it.
@@ -48,11 +49,11 @@ Each row is a real page in the product, with the route to open it.
 - **Rights** — open it at `/privacy/rights`.
 - **Schedules** — open it at `/scheduled-jobs`. Scheduled runs for your agents and workflows, with their next run time.
 - **Security** — open it at `/security`.
-- **Select View** — open it at `/select-view`.
-- **Settings** — open it at `/settings`. Workspace settings: theme, defaults and preferences.
 
 ## Feature index — every page in the workspace
 
+- **Select View** — open it at `/select-view`.
+- **Settings** — open it at `/settings`. Workspace settings: theme, defaults and preferences.
 - **Status** — open it at `/status`. Platform status and the AWS services behind it.
 - **Storage** — open it at `/storage`. Standalone files you can attach to an agent for a single run. Never ingested or indexed.
 - **Sub Processors** — open it at `/sub-processors`.
@@ -61,9 +62,9 @@ Each row is a real page in the product, with the route to open it.
 - **MCP Tools** — open it at `/tools`. Every MCP server available to your agents, with per-tool enable toggles.
 - **Traces** — open it at `/traces`. Every run's trace: spans, tool calls, tokens and cost.
 - **Usage** — open it at `/usage`. Your AI credits, token usage, and the limits that apply to your account.
-- **Vault** — open it at `/vault`. Encrypted secrets; select one as the model to bill runs to your own provider key.
 
 ## Feature index — every page in the workspace
 
+- **Vault** — open it at `/vault`. Encrypted secrets; select one as the model to bill runs to your own provider key.
 - **Workflow builder** — open it at `/workflow-builder`. Wire several agents into a deterministic graph or a dynamic swarm, with a host agent coordinating.
 - **Workflows** — open it at `/workflow-store`. Every workflow you have built.

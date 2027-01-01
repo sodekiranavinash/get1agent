@@ -30,6 +30,7 @@ from agentflow.provider import resolve_model_provider
 from agentflow.skills import build_skills_plugin
 from agentflow.store import resolve_knowledge_bases, resolve_skills
 from agentflow.tools import build_tools
+from agentflow import tuning as tuning_runtime
 from prompts import render as render_prompt
 from prompts import text as prompt_text
 
@@ -310,13 +311,16 @@ def build_node_agents(
     *,
     specs: list[dict[str, Any]] | None = None,
     auto_model: str | None = None,
+    tuned_by_node: dict[str, dict[str, object]] | None = None,
 ) -> list[dict[str, Any]]:
     """Build one Strands Agent per saved-agent node.
 
     ``guard`` is the AgentCore Policy admission check shared by every node.
     ``guardrail_default`` is the workflow's resolved default guardrail, read once
     by the caller so members never re-read the settings item. ``auto_model`` is
-    the model chosen for this run when a node is set to ``auto``.
+    the model chosen for this run when a node is set to ``auto``. ``tuned_by_node``
+    carries already-resolved tuned adapter targets (the run warms their base
+    families before building, and emits the warming frames).
     """
     from strands import Agent
 
@@ -335,12 +339,22 @@ def build_node_agents(
         effective = spec["config"]
         # A member agent inherits its provider from the saved agent's config.
         provider = resolve_model_provider(user_id, effective.get("providerSecretId"))
+        tuned: dict[str, object] | None = None
         if provider:
             model_id = str(effective.get("model") or "").strip() or str(
                 provider.get("defaultModel") or ""
             )
             if not model_id:
                 raise ValueError("Select a model for the chosen provider")
+        elif tuning_runtime.is_tuned_model(effective.get("model")):
+            # A tuned member is one of the caller's ready LoRA adapters. The run
+            # resolves (and warms) it up front; resolving here too keeps direct
+            # callers correct, and `tuned:<id>` must never reach resolve_model_id
+            # (which would silently swap in a platform model).
+            tuned = (tuned_by_node or {}).get(str(spec.get("nodeId"))) or tuning_runtime.resolve_tuned_model(
+                user_id, effective.get("model")
+            )
+            model_id = f"tuned:{tuned['tuneId']}"
         elif auto_model and is_auto_model(effective.get("model")):
             # This node deferred to "Auto": use the model chosen for the run.
             model_id = auto_model
@@ -384,7 +398,9 @@ def build_node_agents(
         agent = Agent(
             name=spec["nodeId"],
             model=TruncatingModel(
-                build_model(
+                tuning_runtime.build_tuned_model(tuned)
+                if tuned is not None
+                else build_model(
                     config,
                     model_id,
                     conversation_id,
@@ -460,6 +476,7 @@ def build_workflow(
     managers: list[Any] | None = None,
     auto_model: str | None = None,
     specs: list[dict[str, Any]] | None = None,
+    tuned_by_node: dict[str, dict[str, object]] | None = None,
     planner_model: str | None = None,
 ) -> tuple[Any, str, list[dict[str, Any]]]:
     """Build the orchestrator.
@@ -486,6 +503,7 @@ def build_workflow(
         managers,
         specs=specs,
         auto_model=auto_model,
+        tuned_by_node=tuned_by_node,
     )
     if not members:
         raise ValueError("This workflow has no runnable agents")

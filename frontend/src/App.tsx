@@ -111,6 +111,9 @@ const GuardrailsPage = lazy(() =>
 const MemoryPage = lazy(() =>
   import('./pages/MemoryPage').then((m) => ({ default: m.MemoryPage })),
 )
+const FineTuningPage = lazy(() =>
+  import('./pages/FineTuningPage').then((m) => ({ default: m.FineTuningPage })),
+)
 const McpOAuthCallbackPage = lazy(() =>
   import('./pages/McpOAuthCallbackPage').then((m) => ({
     default: m.McpOAuthCallbackPage,
@@ -159,6 +162,11 @@ const AdminIntegrationsPage = lazy(() =>
 const AdminUsersPage = lazy(() =>
   import('./admin/pages/AdminUsersPage').then((m) => ({
     default: m.AdminUsersPage,
+  })),
+)
+const AdminTuningPage = lazy(() =>
+  import('./admin/pages/AdminTuningPage').then((m) => ({
+    default: m.AdminTuningPage,
   })),
 )
 const AdminSupportPage = lazy(() =>
@@ -301,6 +309,7 @@ function App() {
             <Route path="/vault" element={<VaultPage />} />
             <Route path="/guardrails" element={<GuardrailsPage />} />
             <Route path="/memory" element={<MemoryPage />} />
+            <Route path="/fine-tuning" element={<FineTuningPage />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Route>
           {/* Full-screen, chrome-free trace explorer (no sidebar/navbar). */}
@@ -313,6 +322,7 @@ function App() {
             <Route path="mcp-tools" element={<AdminIntegrationsPage />} />
             <Route path="mcp-tools/:server" element={<AdminIntegrationsPage />} />
             <Route path="users" element={<AdminUsersPage />} />
+            <Route path="tuning" element={<AdminTuningPage />} />
             <Route path="support" element={<AdminSupportPage />} />
             <Route path="security-reports" element={<AdminSecurityPage />} />
             <Route path="platform" element={<AdminPlatformPage />} />

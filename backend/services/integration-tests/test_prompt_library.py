@@ -69,6 +69,7 @@ def test_names_are_grouped_by_area() -> None:
         "ingestion",
         "custom-tools",
         "vault",
+        "fine-tuning",
     }
 
 

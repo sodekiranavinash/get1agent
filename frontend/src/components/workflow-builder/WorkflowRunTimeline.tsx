@@ -417,6 +417,13 @@ export function WorkflowRunTimeline({ run }: { run: WorkflowRunFields }) {
         ) : null}
       </div>
 
+      {run.tuningWarming ? (
+        <p className="flex items-center gap-2 text-[12px] text-subtle">
+          <Loader2 className="size-3.5 animate-spin" /> Warming{' '}
+          {run.tuningWarming.name ?? run.tuningWarming.family}…
+        </p>
+      ) : null}
+
       {run.plan && run.plan.length > 0 ? (
         <PlanCard plan={run.plan} status={run.status} model={run.planModel} />
       ) : null}

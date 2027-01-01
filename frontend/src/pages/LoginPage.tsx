@@ -26,6 +26,7 @@ import { LandingNav } from '../components/landing/LandingNav'
 import { AppFooter } from '../components/layout/AppFooter'
 import { McpBuilderPreview } from '../components/landing/McpBuilderPreview'
 import { GuardrailsPreview } from '../components/landing/GuardrailsPreview'
+import { FineTuningPreview } from '../components/landing/FineTuningPreview'
 import { MemoryPreview } from '../components/landing/MemoryPreview'
 import { Reveal } from '../components/landing/Reveal'
 import { AwsServicesStrip } from '../components/landing/AwsServicesStrip'
@@ -143,6 +144,14 @@ const GUARDRAILS_POINTS = [
   'Denied topics, word filters and 25+ sensitive-information types are blocked or redacted automatically.',
   'Contextual grounding checks each answer against the retrieved sources, so unsupported claims are caught.',
   'Attach a guardrail per agent, per workflow or as the workspace default — and change it without touching code.',
+]
+
+const FINE_TUNING_POINTS = [
+  'One document in, one private model out — QLoRA on a 3–4B open model, trained on SageMaker in your own account.',
+  'It quotes the bill before it spends: the run is a fixed budget (8–20 minutes) and the dialog shows the time and credits first.',
+  'Adapters share one GPU and fall asleep when idle — a hundred tunes, zero idle burn, instead of one server per user.',
+  'It learns your voice, not your facts: the same file is indexed so answers cite instead of guess, and a held-out scorecard proves it helped.',
+  'Warm it with one click, then pick it in the agent builder like any other model — tools, citations and memory all keep working.',
 ]
 
 const MEMORY_POINTS = [
@@ -482,12 +491,26 @@ export function LoginPage() {
           </div>
         </Section>
 
-        {/* 3 — MCP Builder */}
+        {/* 3 — Fine-tuning (spotlight: full width, the pipeline is the point) */}
         <Section className="py-20">
-          <div className="grid items-center gap-10 lg:grid-cols-2 lg:gap-16">
-            <Reveal>
-              <McpBuilderPreview />
+          <div className="mx-auto max-w-3xl">
+            <SectionHeading
+              eyebrow="Fine-tuning"
+              title="A private model, trained on how you write."
+              description="Upload one document and get a LoRA adapter that answers in your format, tone and vocabulary. It learns behaviour, not facts — attach a knowledge base for those. Adapters share one GPU and sleep when idle, so trying one costs cents."
+            />
+            <Reveal className="mt-8">
+              <FineTuningPreview />
             </Reveal>
+            <div className="mt-8">
+              <CheckList items={FINE_TUNING_POINTS} />
+            </div>
+          </div>
+        </Section>
+
+        {/* 4 — MCP Builder: text left, wider visual right (code needs width) */}
+        <Section className="py-20">
+          <div className="grid items-center gap-10 lg:grid-cols-[0.82fr_1.18fr] lg:gap-16">
             <div>
               <SectionHeading
                 align="left"
@@ -497,12 +520,18 @@ export function LoginPage() {
               />
               <CheckList items={MCP_POINTS} />
             </div>
+            <Reveal delay={80}>
+              <McpBuilderPreview />
+            </Reveal>
           </div>
         </Section>
 
-        {/* 4 — Guardrails */}
+        {/* 5 — Guardrails: visual left (flipped), text right */}
         <Section className="py-20">
-          <div className="grid items-center gap-10 lg:grid-cols-2 lg:gap-16">
+          <div className="grid items-center gap-10 lg:grid-cols-[1.15fr_0.85fr] lg:gap-16">
+            <Reveal>
+              <GuardrailsPreview />
+            </Reveal>
             <div>
               <SectionHeading
                 align="left"
@@ -512,31 +541,38 @@ export function LoginPage() {
               />
               <CheckList items={GUARDRAILS_POINTS} />
             </div>
-            <Reveal>
-              <GuardrailsPreview />
-            </Reveal>
           </div>
         </Section>
 
-        {/* 5 — Agent memory */}
-        <Section className="py-20">
-          <div className="grid items-center gap-10 lg:grid-cols-2 lg:gap-16">
-            <Reveal>
-              <MemoryPreview />
-            </Reveal>
-            <div>
+        {/* 6 — Agent memory: full-bleed band with a panoramic diagram */}
+        <div className="border-y border-border bg-canvas/50">
+          <Section className="py-16">
+            <div className="grid gap-8 lg:grid-cols-[0.9fr_1.1fr] lg:items-end">
               <SectionHeading
                 align="left"
                 eyebrow="Agent memory"
                 title="An agent that remembers you."
                 description="A single user-scoped memory is shared by every agent and workflow you run — so a preference told in one chat is recalled in the next, and by every teammate."
               />
-              <CheckList items={MEMORY_POINTS} />
+              <ul className="grid gap-3 sm:grid-cols-2 lg:mt-10">
+                {MEMORY_POINTS.map((item) => (
+                  <li key={item} className="flex items-start gap-2.5">
+                    <CheckCircle2
+                      className="mt-0.5 size-4 shrink-0 text-accent"
+                      strokeWidth={1.75}
+                    />
+                    <span className="text-[12.5px] leading-relaxed text-muted">{item}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
-          </div>
-        </Section>
+            <Reveal className="mt-10">
+              <MemoryPreview />
+            </Reveal>
+          </Section>
+        </div>
 
-        {/* 6 — Observability */}
+        {/* 7 — Observability */}
         <Section className="py-20">
           <div className="grid items-center gap-10 lg:grid-cols-2 lg:gap-16">
             <div>
@@ -554,7 +590,7 @@ export function LoginPage() {
           </div>
         </Section>
 
-        {/* 7 — Evaluations & A/B */}
+        {/* 8 — Evaluations & A/B */}
         <Section className="py-20">
           <SectionHeading
             eyebrow="Evaluations & A/B testing"
@@ -593,7 +629,7 @@ export function LoginPage() {
 
         <AwsServicesStrip />
 
-        {/* 8 — Demo highlight (closing CTA) */}
+        {/* 9 — Demo highlight (closing CTA) */}
         <Section className="pb-8">
           <Reveal>
             <div className="relative overflow-hidden rounded-3xl border border-accent/30 bg-gradient-to-br from-accent-soft via-surface/50 to-violet-soft px-6 py-10 backdrop-blur-xl sm:px-10">

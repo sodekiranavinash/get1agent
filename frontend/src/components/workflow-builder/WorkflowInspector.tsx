@@ -36,6 +36,7 @@ import {
   type AgentSchedule,
   type AgentServerSelection,
 } from '../../lib/agents'
+import { tunedIdOf, useTunedModels } from '../../lib/tunedModels'
 import type { WorkflowFlowNode } from './WorkflowNode'
 import { useWorkflowBuilder } from './WorkflowBuilderContext'
 
@@ -128,9 +129,41 @@ function AgentInspector({
   const agent = agents.find((entry) => entry.id === node.data.agentId) ?? null
   const detail = useAgentDetail(node.data.agentId ?? null)
   const overrides = node.data.overrides ?? {}
+  const tuned = useTunedModels()
 
   const inheritedModel = resolveAgentModel(agent?.model)
   const effectiveModel = overrides.model ?? inheritedModel
+  const inheritedTuned = tunedIdOf(inheritedModel)
+    ? tuned.models.find((model) => model.id === inheritedModel)
+    : undefined
+  const effectiveTuned = tunedIdOf(effectiveModel)
+    ? tuned.models.find((model) => model.id === effectiveModel)
+    : undefined
+  const inheritedLabel = inheritedTuned
+    ? `${inheritedTuned.label} · tuned`
+    : agentModelLabel(inheritedModel)
+  const effectiveLabel = effectiveTuned
+    ? `${effectiveTuned.label} · tuned`
+    : agentModelLabel(effectiveModel)
+  // A tuned model is only offered once its base family is warm; a node already
+  // overriding to a cold tune keeps it visible (a run auto-warms it).
+  const selectedTuned = tunedIdOf(overrides.model)
+    ? tuned.models.find((model) => model.id === overrides.model)
+    : undefined
+  const tunedModelOptions = [
+    ...tuned.warmModels.map((model) => ({
+      value: model.id,
+      label: `${model.label} · tuned`,
+    })),
+    ...(selectedTuned && !selectedTuned.warm
+      ? [{ value: selectedTuned.id, label: `${selectedTuned.label} · tuned (asleep)` }]
+      : []),
+  ]
+  const tunedModelHint = tuned.coldModels.length
+    ? `${tuned.coldModels.length} tuned model${tuned.coldModels.length === 1 ? '' : 's'} asleep — warm ${
+        tuned.coldFamilies.length === 1 ? tuned.coldFamilies[0] : 'a family'
+      } on the Fine-tuning page to use ${tuned.coldModels.length === 1 ? 'it' : 'them'}.`
+    : undefined
   const agentServers: AgentServerSelection[] = detail.data?.config?.servers ?? []
   const effectiveServers = overrides.servers ?? agentServers
   const effectiveSkillIds = overrides.skillIds ?? detail.data?.config?.skillIds ?? []
@@ -189,12 +222,17 @@ function AgentInspector({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={INHERIT}>Inherit · {agentModelLabel(inheritedModel)}</SelectItem>
+            <SelectItem value={INHERIT}>Inherit · {inheritedLabel}</SelectItem>
             <SelectItem value={AUTO_AGENT_MODEL_OPTION.id}>
               {AUTO_AGENT_MODEL_OPTION.label}
             </SelectItem>
             {AGENT_MODELS.map((model) => (
               <SelectItem key={model.id} value={model.id}>
+                {model.label}
+              </SelectItem>
+            ))}
+            {tunedModelOptions.map((model) => (
+              <SelectItem key={model.value} value={model.value}>
                 {model.label}
               </SelectItem>
             ))}
@@ -210,8 +248,11 @@ function AgentInspector({
           </button>
         ) : null}
         <p className="mt-2 text-[10.5px] text-subtle">
-          Effective model: <span className="text-muted">{agentModelLabel(effectiveModel)}</span>
+          Effective model: <span className="text-muted">{effectiveLabel}</span>
         </p>
+        {tunedModelHint ? (
+          <p className="mt-1 text-[10.5px] text-subtle">{tunedModelHint}</p>
+        ) : null}
       </Section>
 
       <Section

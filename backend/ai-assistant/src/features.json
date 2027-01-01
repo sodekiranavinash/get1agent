@@ -11,6 +11,7 @@
     "dashboard",
     "evaluations",
     "faq",
+    "fine-tuning",
     "getting-started",
     "guardrails",
     "knowledge-bases",
@@ -127,6 +128,13 @@
       "note": "RAGAS scoring of a knowledge base over a golden dataset: retriever and generator metrics.",
       "path": "/evaluations",
       "title": "Evaluations"
+    },
+    {
+      "audience": "user",
+      "group": "Pages",
+      "note": "Train a private LoRA adapter",
+      "path": "/fine-tuning",
+      "title": "Fine-tuning"
     },
     {
       "audience": "user",
@@ -311,6 +319,7 @@
     "/dashboard",
     "/docs",
     "/evaluations",
+    "/fine-tuning",
     "/guardrails",
     "/knowledge-bases",
     "/mcp-builder",

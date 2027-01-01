@@ -28,6 +28,7 @@ import {
   type RunResourceOverrides,
 } from '../../lib/agents'
 import type { RunContext } from '../../lib/agentRun'
+import { useTunedModels } from '../../lib/tunedModels'
 import { decodeVaultModel, encodeVaultModel, type VaultSecret, vaultModelLabel } from '../../lib/vault'
 import { RunConfigButton, WorkflowRunConfigButton } from './ChatRunConfigDialog'
 
@@ -217,6 +218,7 @@ export function ChatComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [agentOpen, setAgentOpen] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
+  const tuned = useTunedModels()
   const [plannerOpen, setPlannerOpen] = useState(false)
   const [modeOpen, setModeOpen] = useState(false)
   const [reasoningOpen, setReasoningOpen] = useState(false)
@@ -498,6 +500,62 @@ export function ChatComposer({
                           )
                         })
                       })}
+                    </>
+                  ) : null}
+                  {!isWorkflow && tuned.models.length > 0 ? (
+                    <>
+                      <p className="px-2 pt-2 pb-1 text-[10px] font-semibold tracking-[0.12em] text-subtle uppercase">
+                        Your tuned models
+                      </p>
+                      {tuned.warmModels.map((entry) => {
+                        const active = entry.id === model
+                        return (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            onClick={() => {
+                              onModelChange(entry.id)
+                              setModelOpen(false)
+                            }}
+                            className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                              active ? 'bg-accent-soft' : 'hover:bg-raised'
+                            }`}
+                          >
+                            <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-success-soft text-success">
+                              <Cpu className="size-3.5" />
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-[12.5px] font-medium text-foreground">
+                                {entry.label}
+                              </span>
+                              <span className="block truncate text-[10.5px] text-subtle">
+                                {entry.family} · your LoRA adapter · warm
+                              </span>
+                            </span>
+                            {active ? <Check className="size-3.5 shrink-0 text-accent" /> : null}
+                          </button>
+                        )
+                      })}
+                      {tuned.coldModels.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => void tuned.warmUp(tuned.coldFamilies[0])}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-raised"
+                        >
+                          <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-raised text-muted">
+                            <Cpu className="size-3.5" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-[12.5px] font-medium text-foreground">
+                              {tuned.coldModels.length} tuned model
+                              {tuned.coldModels.length === 1 ? '' : 's'} asleep
+                            </span>
+                            <span className="block truncate text-[10.5px] text-subtle">
+                              Warm {tuned.coldFamilies[0]} — about 1–2 min
+                            </span>
+                          </span>
+                        </button>
+                      ) : null}
                     </>
                   ) : null}
                 </div>

@@ -40,6 +40,8 @@ export type RunFields = {
   planning: boolean
   /** Present while the run is paused for the user's answer. */
   humanQuestion?: ChatQuestion
+  /** Present while a tuned model's base family is being warmed for this run. */
+  tuningWarming?: { family: string; name?: string; etaSeconds?: number }
   /** Skills folded into the system prompt for this run (not tools). */
   skills: AgentSkillRef[]
   /** Long-term memory records injected into this run's model calls. */
@@ -441,6 +443,17 @@ export function reduceRunEvent<T extends RunFields>(state: T, event: AgentRunEve
       return { ...state, memory: event.entries ?? [] }
     case 'attachments':
       return { ...state, attachments: event.files ?? [] }
+    case 'tuning.warming':
+      return {
+        ...state,
+        tuningWarming: {
+          family: event.family,
+          ...(event.name ? { name: event.name } : {}),
+          ...(event.etaSeconds ? { etaSeconds: event.etaSeconds } : {}),
+        },
+      }
+    case 'tuning.warm':
+      return { ...state, tuningWarming: undefined }
     case 'plan.started':
       return { ...state, planning: true }
     case 'plan':

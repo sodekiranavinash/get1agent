@@ -418,6 +418,159 @@ def _user_limits(user_id: str) -> dict[str, Any]:
     return {"limits": limits, "budget": _user_view({"userId": user_id}, budget)}
 
 
+# --- admin: fine-tuning limits ------------------------------------------------
+# Two levers, one resolution chain (code default < platform < per-user):
+#   /v1/admin/tuning/limits        platform-wide defaults, every user
+#   /v1/admin/users/<id>/tuning    one account's override
+# Both are read per request by the user API, so a change applies immediately.
+
+
+def _tuning_platform_payload() -> dict[str, Any]:
+    from core import tuning as tuning_core
+    from data.repositories import tuning as tuning_repo
+
+    item = tuning_repo.get_platform_limits_item()
+    effective = tuning_core.merge_limits(tuning_repo.get_platform_limits(fresh=True))
+    return {
+        "limits": effective,
+        "configured": item["values"],
+        "defaults": dict(tuning_core.DEFAULT_LIMITS),
+        "bounds": {
+            key: {"min": bounds[0], "max": bounds[1]}
+            for key, bounds in tuning_core.LIMIT_BOUNDS.items()
+        },
+        "platformConcurrency": {
+            "key": tuning_core.PLATFORM_CONCURRENCY_KEY,
+            "value": effective.get("platformConcurrentTrainings"),
+            "default": tuning_core.DEFAULT_PLATFORM_CONCURRENCY,
+        },
+        "presets": tuning_core.PRESETS,
+        "bases": tuning_core.BASES,
+        "updatedAt": item["updatedAt"],
+        "updatedBy": item["updatedBy"],
+    }
+
+
+def _route_admin_tuning(
+    claims: dict[str, Any],
+    method: str,
+    segments: list[str],
+    body: dict[str, Any],
+    admin_name: str,
+) -> dict[str, Any]:
+    """Platform-wide fine-tuning limits (``/v1/admin/tuning/*``)."""
+    from core import tuning as tuning_core
+    from data.repositories import tuning as tuning_repo
+
+    rest = segments[3:]
+    if rest == ["limits"]:
+        if method == "GET":
+            return _json(200, _tuning_platform_payload())
+        if method == "POST":
+            values: dict[str, int] = {}
+            raw = body.get("limits") if isinstance(body.get("limits"), dict) else body
+            for key, value in (raw or {}).items():
+                if key == tuning_core.PLATFORM_CONCURRENCY_KEY:
+                    try:
+                        number = int(value)
+                    except (TypeError, ValueError):
+                        return _json(400, {"error": f"{key} must be a number"})
+                    if not 1 <= number <= 50:
+                        return _json(400, {"error": f"{key} must be between 1 and 50"})
+                    values[key] = number
+                    continue
+                if key not in tuning_core.DEFAULT_LIMITS:
+                    continue
+                try:
+                    values[key] = tuning_core.validate_limit(key, value)
+                except ValueError as exc:
+                    return _json(400, {"error": str(exc)})
+            if not values:
+                return _json(400, {"error": "No limits provided"})
+            tuning_repo.set_platform_limits(values, updated_by=admin_name)
+            return _json(200, _tuning_platform_payload())
+        if method == "DELETE":
+            tuning_repo.reset_platform_limits(updated_by=admin_name)
+            return _json(200, _tuning_platform_payload())
+        return _json(405, {"error": f"Method not allowed: {method}"})
+
+    if rest == ["usage"]:
+        if method == "GET":
+            # Aggregate over the users page's first page only: no Scan, no N+1.
+            return _json(200, {"users": [], "note": "per-user usage is on /v1/admin/users/{id}/tuning"})
+        return _json(405, {"error": f"Method not allowed: {method}"})
+
+    return _json(404, {"error": "Not found"})
+
+
+def _handle_user_tuning_limits(
+    event: dict[str, Any], body: dict[str, Any] | None = None, admin_name: str = ""
+) -> dict[str, Any]:
+    """Read or override one user's fine-tuning limits.
+
+    The override lives on the user's quota item next to their knowledge-base
+    caps, so the two admin levers behave identically: a value sets an override,
+    ``null`` clears it back to the platform default.
+    """
+    from core import tuning as tuning_core
+    from data.repositories import tuning as tuning_repo
+
+    user_id = _user_id_from_path(_path(event))
+    if not user_id:
+        return _json(400, {"error": "userId is required"})
+
+    if body is None:
+        return _json(
+            200,
+            {
+                "userId": user_id,
+                "limits": tuning_repo.effective_limits(user_id),
+                "overrides": tuning_repo.get_user_overrides(user_id),
+                "usage": tuning_repo.get_usage(user_id),
+                "jobs": [
+                    {
+                        "tuneId": item.get("tuneId"),
+                        "name": item.get("name"),
+                        "status": item.get("status"),
+                        "baseId": item.get("baseId"),
+                        "createdAt": item.get("createdAt"),
+                    }
+                    for item in tuning_repo.list_tunes(user_id, limit=20)
+                ],
+                "defaults": dict(tuning_core.DEFAULT_LIMITS),
+                "bounds": {
+                    key: {"min": bounds[0], "max": bounds[1]}
+                    for key, bounds in tuning_core.LIMIT_BOUNDS.items()
+                },
+            },
+        )
+
+    values: dict[str, int | None] = {}
+    for key, raw in (body.get("limits") if isinstance(body.get("limits"), dict) else body).items():
+        if key not in tuning_core.DEFAULT_LIMITS:
+            continue
+        if raw in (None, ""):
+            values[key] = None  # clear the override
+            continue
+        try:
+            values[key] = tuning_core.validate_limit(key, raw)
+        except ValueError as exc:
+            return _json(400, {"error": str(exc)})
+    if not values:
+        return _json(400, {"error": "No limits provided"})
+
+    tuning_repo.set_user_limits(user_id, values, updated_by=admin_name)
+    return _json(
+        200,
+        {
+            "userId": user_id,
+            "limits": tuning_repo.effective_limits(user_id),
+            "overrides": tuning_repo.get_user_overrides(user_id),
+            "usage": tuning_repo.get_usage(user_id),
+        },
+    )
+
+
 def _handle_reset_credits(event: dict[str, Any]) -> dict[str, Any]:
     user_id = _user_id_from_path(_path(event))
     if not user_id:
@@ -869,6 +1022,8 @@ def lambda_handler(event: dict[str, Any], _context) -> dict[str, Any]:
             return inbox
         if segments[:3] == ["v1", "admin", "platform"]:
             return _route_platform(event, claims, method, segments, _body(event))
+        if segments[:3] == ["v1", "admin", "tuning"]:
+            return _route_admin_tuning(claims, method, segments, _body(event), admin_name)
         # AI Assistant (the in-product assistant): config, and the owner-scoped reads the
         # admin page needs. Its routes live in their own module so AI Assistant's surface
         # stays separate from the platform's.
@@ -889,6 +1044,10 @@ def lambda_handler(event: dict[str, Any], _context) -> dict[str, Any]:
                 return _handle_user_limits(event)
             if method == "POST":
                 return _handle_user_limits(event, _body(event))
+        if method == "GET" and path.endswith("/tuning"):
+            return _handle_user_tuning_limits(event)
+        if method == "POST" and path.endswith("/tuning"):
+            return _handle_user_tuning_limits(event, _body(event), admin_name)
     except Exception as exc:  # noqa: BLE001
         print(f"admin-console admin error: {exc!r}", file=sys.stderr)
         traceback.print_exc()

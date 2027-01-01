@@ -158,6 +158,8 @@ export type AgentRunEvent =
   | { type: 'memory'; count?: number; entries?: AgentMemoryRef[] }
   | { type: 'attachments'; files?: AgentAttachmentRef[] }
   | { type: 'plan.started' }
+  | { type: 'tuning.warming'; family: string; name?: string; etaSeconds?: number }
+  | { type: 'tuning.warm'; family: string; copies?: number; warmUntil?: string | null }
   | {
       type: 'plan'
       understanding?: string

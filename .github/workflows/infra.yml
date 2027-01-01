@@ -193,6 +193,11 @@ jobs:
         run: make package
         working-directory: backend/services/mcp/browser
 
+      - name: Package fine-tuning zip
+        if: inputs.api_gateway || inputs.lambdas
+        run: make package
+        working-directory: backend/services/fine-tuning
+
       # AI Assistant is a Lambda under `backend/ai-assistant/`, not
       # `backend/services/*`, so it needs its own packaging step — the other 17 are
       # all services. `apply-prod.sh` requires this zip whenever lambdas are
@@ -230,10 +235,17 @@ jobs:
           # from each kind of prompt-consuming artifact.
           for zip in backend/services/apis/user-api/dist/function.zip \
                      backend/ai-assistant/dist/function.zip \
+                     backend/services/fine-tuning/dist/function.zip \
                      backend/services/ingestion/ingestion-graph-extract/dist/function.zip; do
             unzip -l "$zip" | grep -q 'prompts/agent/grounding.md' \
               || { echo "$zip is missing packages/prompts — add 'prompts' to PACKAGES" >&2; exit 1; }
           done
+          test -s backend/services/fine-tuning/dist/function.zip
+          unzip -l backend/services/fine-tuning/dist/function.zip | grep handler.py
+          unzip -l backend/services/fine-tuning/dist/function.zip | grep -q 'prompts/fine-tuning/synth_pairs.md' \
+            || { echo "fine-tuning zip is missing its prompts/fine-tuning prompts" >&2; exit 1; }
+          unzip -l backend/services/fine-tuning/dist/function.zip | grep -q 'train/train.py' \
+            || { echo "fine-tuning zip is missing train/train.py — SageMaker has no submit script" >&2; exit 1; }
           test -s backend/services/mcp/code-interpreter/dist/function.zip
           unzip -l backend/services/mcp/code-interpreter/dist/function.zip | grep handler.py
           test -s backend/services/mcp/http-fetch/dist/function.zip

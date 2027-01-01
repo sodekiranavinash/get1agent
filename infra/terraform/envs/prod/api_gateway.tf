@@ -598,6 +598,76 @@ locals {
       lambda_function_name = module.user_api[0].function_name
       authorization_type   = "JWT"
     }
+    # --- Fine-tuning (LoRA adapters) -------------------------------------------
+    # Limits are resolved per request (platform default < per-user override), so
+    # an admin change on /admin/tuning applies without a redeploy.
+    fine_tuning_overview = {
+      method               = "GET"
+      path                 = "/v1/fine-tuning"
+      lambda_invoke_arn    = module.user_api[0].invoke_arn
+      lambda_function_name = module.user_api[0].function_name
+      authorization_type   = "JWT"
+    }
+    fine_tuning_estimate = {
+      method               = "POST"
+      path                 = "/v1/fine-tuning/estimate"
+      lambda_invoke_arn    = module.user_api[0].invoke_arn
+      lambda_function_name = module.user_api[0].function_name
+      authorization_type   = "JWT"
+      # Synthesis + estimate is cheap but not free; bound the burst.
+      throttle_burst_limit = 20
+      throttle_rate_limit  = 10
+    }
+    fine_tuning_presign = {
+      method               = "POST"
+      path                 = "/v1/fine-tuning/datasets/presign"
+      lambda_invoke_arn    = module.user_api[0].invoke_arn
+      lambda_function_name = module.user_api[0].function_name
+      authorization_type   = "JWT"
+      throttle_burst_limit = 10
+      throttle_rate_limit  = 5
+    }
+    fine_tuning_jobs_list = {
+      method               = "GET"
+      path                 = "/v1/fine-tuning/jobs"
+      lambda_invoke_arn    = module.user_api[0].invoke_arn
+      lambda_function_name = module.user_api[0].function_name
+      authorization_type   = "JWT"
+    }
+    fine_tuning_jobs_create = {
+      method               = "POST"
+      path                 = "/v1/fine-tuning/jobs"
+      lambda_invoke_arn    = module.user_api[0].invoke_arn
+      lambda_function_name = module.user_api[0].function_name
+      authorization_type   = "JWT"
+      # A run is a GPU job: this route is the expensive one.
+      throttle_burst_limit = 5
+      throttle_rate_limit  = 2
+    }
+    fine_tuning_job_get = {
+      method               = "GET"
+      path                 = "/v1/fine-tuning/jobs/{id}"
+      lambda_invoke_arn    = module.user_api[0].invoke_arn
+      lambda_function_name = module.user_api[0].function_name
+      authorization_type   = "JWT"
+    }
+    fine_tuning_job_delete = {
+      method               = "DELETE"
+      path                 = "/v1/fine-tuning/jobs/{id}"
+      lambda_invoke_arn    = module.user_api[0].invoke_arn
+      lambda_function_name = module.user_api[0].function_name
+      authorization_type   = "JWT"
+    }
+    fine_tuning_warm = {
+      method               = "POST"
+      path                 = "/v1/fine-tuning/warm"
+      lambda_invoke_arn    = module.user_api[0].invoke_arn
+      lambda_function_name = module.user_api[0].function_name
+      authorization_type   = "JWT"
+      # Every warm-up starts a GPU: cheap to call, expensive to do.
+      throttle_burst_limit = 10
+      throttle_rate_limit  = 5
+    }
     security_reports_list = {
       method               = "GET"
       path                 = "/v1/security/reports"
@@ -1090,6 +1160,58 @@ locals {
     admin_user_unlimited = {
       method               = "POST"
       path                 = "/v1/admin/users/{userId}/unlimited"
+      lambda_invoke_arn    = module.admin_console[0].invoke_arn
+      lambda_function_name = module.admin_console[0].function_name
+      authorization_type   = "JWT"
+    }
+    # Per-user resource caps (KBs/files/storage) — the admin console's lever for
+    # an abusive account; the handler has existed but was not routable.
+    admin_user_limits_get = {
+      method               = "GET"
+      path                 = "/v1/admin/users/{userId}/limits"
+      lambda_invoke_arn    = module.admin_console[0].invoke_arn
+      lambda_function_name = module.admin_console[0].function_name
+      authorization_type   = "JWT"
+    }
+    admin_user_limits_set = {
+      method               = "POST"
+      path                 = "/v1/admin/users/{userId}/limits"
+      lambda_invoke_arn    = module.admin_console[0].invoke_arn
+      lambda_function_name = module.admin_console[0].function_name
+      authorization_type   = "JWT"
+    }
+    # Fine-tuning limits: platform defaults (all users) and per-user overrides.
+    admin_tuning_limits_get = {
+      method               = "GET"
+      path                 = "/v1/admin/tuning/limits"
+      lambda_invoke_arn    = module.admin_console[0].invoke_arn
+      lambda_function_name = module.admin_console[0].function_name
+      authorization_type   = "JWT"
+    }
+    admin_tuning_limits_set = {
+      method               = "POST"
+      path                 = "/v1/admin/tuning/limits"
+      lambda_invoke_arn    = module.admin_console[0].invoke_arn
+      lambda_function_name = module.admin_console[0].function_name
+      authorization_type   = "JWT"
+    }
+    admin_tuning_limits_reset = {
+      method               = "DELETE"
+      path                 = "/v1/admin/tuning/limits"
+      lambda_invoke_arn    = module.admin_console[0].invoke_arn
+      lambda_function_name = module.admin_console[0].function_name
+      authorization_type   = "JWT"
+    }
+    admin_user_tuning_get = {
+      method               = "GET"
+      path                 = "/v1/admin/users/{userId}/tuning"
+      lambda_invoke_arn    = module.admin_console[0].invoke_arn
+      lambda_function_name = module.admin_console[0].function_name
+      authorization_type   = "JWT"
+    }
+    admin_user_tuning_set = {
+      method               = "POST"
+      path                 = "/v1/admin/users/{userId}/tuning"
       lambda_invoke_arn    = module.admin_console[0].invoke_arn
       lambda_function_name = module.admin_console[0].function_name
       authorization_type   = "JWT"

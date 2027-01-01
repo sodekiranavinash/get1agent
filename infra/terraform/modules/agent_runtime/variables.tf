@@ -105,6 +105,18 @@ variable "runtime_environment" {
   description = "Environment variables passed to the AgentCore runtime container"
 }
 
+variable "sagemaker_endpoint_arns" {
+  type        = list(string)
+  default     = []
+  description = "SageMaker endpoints the runtime may invoke for tuned models"
+}
+
+variable "sagemaker_inference_component_arns" {
+  type        = list(string)
+  default     = []
+  description = "SageMaker inference components the runtime may warm/describe for tuned models"
+}
+
 variable "jwt_discovery_url" {
   type        = string
   description = "OIDC discovery URL of the JWT authorizer (Auth0)"

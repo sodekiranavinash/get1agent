@@ -1,0 +1,82 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "get1agent fine-tuning family endpoint with a base inference component (0 copies at rest).",
+  "Resources": {
+    "EndpointConfig": {
+      "Type": "AWS::SageMaker::EndpointConfig",
+      "Properties": {
+        "EndpointConfigName": "${endpoint_config_name}",
+        "ExecutionRoleArn": "${execution_role_arn}",
+        "ProductionVariants": [
+          {
+            "VariantName": "AllTraffic",
+            "InstanceType": "${instance_type}",
+            "InitialInstanceCount": 1,
+            "InitialVariantWeight": 1.0,
+            "ModelDataDownloadTimeoutInSeconds": 3600,
+            "ContainerStartupHealthCheckTimeoutInSeconds": 3600,
+            "ManagedInstanceScaling": {
+              "Status": "ENABLED",
+              "MinInstanceCount": 0,
+              "MaxInstanceCount": 1
+            },
+            "RoutingConfig": {
+              "RoutingStrategy": "LEAST_OUTSTANDING_REQUESTS"
+            }
+          }
+        ]
+      }
+    },
+    "Endpoint": {
+      "Type": "AWS::SageMaker::Endpoint",
+      "DependsOn": ["EndpointConfig"],
+      "Properties": {
+        "EndpointName": "${endpoint_name}",
+        "EndpointConfigName": {
+          "Ref": "EndpointConfig"
+        }
+      }
+    },
+    "BaseInferenceComponent": {
+      "Type": "AWS::SageMaker::InferenceComponent",
+      "DependsOn": ["Endpoint"],
+      "Properties": {
+        "InferenceComponentName": "${base_component_name}",
+        "EndpointName": {
+          "Ref": "Endpoint"
+        },
+        "VariantName": "AllTraffic",
+        "Specification": {
+          "Container": {
+            "Image": "${inference_image}",
+            "Environment": ${container_env}
+          },
+          "StartupParameters": {
+            "ContainerStartupHealthCheckTimeoutInSeconds": 3600,
+            "ModelDataDownloadTimeoutInSeconds": 3600
+          },
+          "ComputeResourceRequirements": {
+            "NumberOfAcceleratorDevicesRequired": 1,
+            "MinMemoryRequiredInMb": 8192
+          }
+        },
+        "RuntimeConfig": {
+          "CopyCount": 0
+        },
+        "Tags": ${tags}
+      }
+    }
+  },
+  "Outputs": {
+    "EndpointName": {
+      "Value": {
+        "Ref": "Endpoint"
+      }
+    },
+    "BaseInferenceComponentName": {
+      "Value": {
+        "Ref": "BaseInferenceComponent"
+      }
+    }
+  }
+}

@@ -110,6 +110,16 @@ AI_ASSISTANT_TRACE_PREFIX = "AITRACE#"
 AI_ASSISTANT_EVAL_RUN_PREFIX = "AIEVAL#"
 # Fixed-window guest counter partition (keyed by a hash of the caller's IP).
 AI_ASSISTANT_GUEST_RATE_PK = "RATE#ai-assistant"
+# --- Fine-tuning (LoRA adapters) ------------------------------------------------
+# One tune is one small item under the user's partition; the dataset, adapter and
+# artifacts live in S3 under tuning/<userId>/<tuneId>/. Warmth is a property of
+# the *base family* (an adapter cannot serve while its base has 0 copies), so it
+# is a single platform item per family, not per user.
+TUNE_PREFIX = "TUNE#"
+TUNE_EVENT_PREFIX = "EVENT#"
+TUNING_PLATFORM_PK = "PLATFORM#TUNING"
+TUNING_PLATFORM_SK = "#LIMITS"
+TUNING_FAMILY_PREFIX = "FAMILY#"
 USER_PREFIX = "USER#"
 SUB_PREFIX = "SUB#"
 
@@ -407,3 +417,18 @@ def ai_assistant_eval_case_sk(run_id: str, case_id: str) -> str:
 def ai_assistant_rate_sk(window: str) -> str:
     """A per-IP guest counter for one fixed window (under ``RATE#ai-assistant``)."""
     return f"W#{window}"
+
+
+def tune_sk(tune_id: str) -> str:
+    """One fine-tuning job (metadata only; dataset/adapter live in S3)."""
+    return f"{TUNE_PREFIX}{tune_id}"
+
+
+def tune_event_sk(created_at: str, seq: str) -> str:
+    """A stage-timeline entry inside a tune, mirroring ingestion events."""
+    return f"{TUNE_EVENT_PREFIX}{created_at}#{seq}"
+
+
+def tuning_family_sk(family: str) -> str:
+    """Warm state for one base family (shared by every tenant of that base)."""
+    return f"{TUNING_FAMILY_PREFIX}{family.lower()}"

@@ -245,6 +245,42 @@ resource "aws_iam_role_policy" "runtime_gateway" {
   })
 }
 
+# Fine-tuned adapters are served on SageMaker endpoints with inference
+# components: invoking a tuned run needs InvokeEndpoint on the family endpoint,
+# and warm-on-demand needs to update the base inference component's copy count.
+resource "aws_iam_role_policy" "runtime_sagemaker_tuning" {
+  count = length(var.sagemaker_endpoint_arns) > 0 || length(var.sagemaker_inference_component_arns) > 0 ? 1 : 0
+  name  = "${var.name}-sagemaker-tuning"
+  role  = aws_iam_role.runtime.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "InvokeTunedEndpoints"
+        Effect = "Allow"
+        Action = [
+          "sagemaker:InvokeEndpoint",
+          "sagemaker:InvokeEndpointWithResponseStream",
+        ]
+        Resource = concat(
+          var.sagemaker_endpoint_arns,
+          var.sagemaker_inference_component_arns,
+        )
+      },
+      {
+        Sid    = "WarmTunedComponents"
+        Effect = "Allow"
+        Action = [
+          "sagemaker:UpdateInferenceComponentRuntimeConfig",
+          "sagemaker:DescribeInferenceComponent",
+        ]
+        Resource = var.sagemaker_inference_component_arns
+      },
+    ]
+  })
+}
+
 # --- AgentCore Runtime -------------------------------------------------------
 
 resource "aws_bedrockagentcore_agent_runtime" "worker" {

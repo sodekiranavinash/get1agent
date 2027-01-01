@@ -58,6 +58,10 @@ TARGETS=()
   TARGETS+=(-target='module.ingestion_graph_extract[0]')
   TARGETS+=(-target='module.ingestion_mark_failed[0]')
   TARGETS+=(-target='module.ingestion_watchdog[0]')
+  # Fine-tuning: worker Lambda, Step Functions pipeline, reconcile rules and the
+  # SageMaker family endpoints/base inference components (gated on
+  # enable_fine_tuning, default true).
+  TARGETS+=(-target='module.fine_tuning[0]')
 
   # --- AI Assistant (the in-product assistant) --------------------------------
   # One zip Lambda, gated on `enable_ai_assistant` alone. There is no image, no

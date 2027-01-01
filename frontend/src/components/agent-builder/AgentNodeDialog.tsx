@@ -26,6 +26,7 @@ import {
 } from '../ui/dropdown-menu'
 import { getCachedMcpTools, type McpTool } from '../../lib/mcp'
 import { useStorageFiles } from '../../lib/storage'
+import { tunedIdOf, useTunedModels } from '../../lib/tunedModels'
 import { formatBytes, type KnowledgeBase } from '../../lib/knowledgeBases'
 import {
   AGENT_ANSWER_MODE_OPTIONS,
@@ -726,6 +727,7 @@ export function AgentNodeDialog({
   const builtInServers = useBuiltInMcpServers()
   const providerSecrets = useVaultProviderSecrets().data
   const guardrails = useGuardrails()
+  const tuned = useTunedModels()
   const defaultGuardrailName = (guardrails.data?.guardrails ?? []).find(
     (guardrail) => guardrail.guardrailId === guardrails.data?.defaultGuardrailId,
   )?.name
@@ -751,6 +753,26 @@ export function AgentNodeDialog({
   }
 
   const data = node.data
+  // A tuned model is only *offered* once its base family is warm. A tune the
+  // agent already references stays visible even when cold (a run auto-warms it),
+  // so saving the dialog never silently rewrites the model.
+  const selectedTuned = tunedIdOf(data.model)
+    ? tuned.models.find((model) => model.id === data.model)
+    : undefined
+  const tunedModelOptions = [
+    ...tuned.warmModels.map((model) => ({
+      value: model.id,
+      label: `${model.label} · tuned`,
+    })),
+    ...(selectedTuned && !selectedTuned.warm
+      ? [{ value: selectedTuned.id, label: `${selectedTuned.label} · tuned (asleep)` }]
+      : []),
+  ]
+  const tunedModelHint = tuned.coldModels.length
+    ? `${tuned.coldModels.length} tuned model${tuned.coldModels.length === 1 ? '' : 's'} asleep — warm ${
+        tuned.coldFamilies.length === 1 ? tuned.coldFamilies[0] : 'a family'
+      } on the Fine-tuning page to use ${tuned.coldModels.length === 1 ? 'it' : 'them'}.`
+    : undefined
   const activeProvider = providerSecrets.find((entry) => entry.id === data.providerSecretId) ?? null
   const providerModelOptions = (
     activeProvider?.models?.length
@@ -838,8 +860,9 @@ export function AgentNodeDialog({
                     options={[
                       { value: AUTO_AGENT_MODEL_OPTION.id, label: AUTO_AGENT_MODEL_OPTION.label },
                       ...AGENT_MODELS.map((model) => ({ value: model.id, label: model.label })),
+                      ...tunedModelOptions,
                     ]}
-                    hint="Auto picks the best model for each run."
+                    hint={tunedModelHint ?? 'Auto picks the best model for each run.'}
                   />
                 )}
                 <LineSelect

@@ -240,6 +240,19 @@ export function reduceWorkflowEvent(
         }),
       }
 
+    case 'tuning.warming':
+      return {
+        ...state,
+        tuningWarming: {
+          family: event.family,
+          ...(event.name ? { name: event.name } : {}),
+          ...(event.etaSeconds ? { etaSeconds: event.etaSeconds } : {}),
+        },
+      }
+
+    case 'tuning.warm':
+      return { ...state, tuningWarming: undefined }
+
     case 'plan':
       // The swarm's order, decided before execution — also the order it ran in.
       return { ...state, plan: event.steps, planModel: event.model ?? undefined }

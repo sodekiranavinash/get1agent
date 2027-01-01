@@ -11,11 +11,13 @@ and derives the final answer.
 from __future__ import annotations
 
 import json
+import os
 import time
 import traceback
 import uuid
 from typing import Any, AsyncIterator
 
+from agentflow import tuning as tuning_runtime
 from agentflow.config import load_config
 from agentflow.conversations import persist_turn
 from agentflow.events import accumulated_usage
@@ -160,6 +162,8 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
     node_meta: dict[str, dict[str, Any]] = {}
     resolved_nodes: list[dict[str, Any]] = []
     result_usage: dict[str, Any] = {}
+    usage_by_node: dict[str, dict[str, Any]] = {}
+    tuned_by_node: dict[str, dict[str, object]] = {}
     spend_model = ""
     sinks: list[str] = []
     managers: list[Any] = []
@@ -270,6 +274,45 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
             started["auto"] = {"selected": host_model}
         yield started
 
+        # Tuned members: one of the caller's LoRA adapters on a shared multi-LoRA
+        # endpoint. Resolve ownership/readiness up front, and make sure each
+        # family's base has a copy before any agent is built (an adapter cannot
+        # answer while its base has zero copies). The host stays a platform model.
+        tuned_families: dict[str, str] = {}
+        for spec in specs:
+            effective = spec.get("config") or {}
+            if str(effective.get("providerSecretId") or "").strip():
+                continue
+            model = effective.get("model")
+            if not tuning_runtime.is_tuned_model(model):
+                continue
+            target = tuning_runtime.resolve_tuned_model(user_id, model)
+            tuned_by_node[str(spec["nodeId"])] = target
+            tuned_families.setdefault(str(target["family"]), str(target["name"]))
+        for family, name in tuned_families.items():
+            if not tuning_runtime.warm_state(family).get("warm"):
+                warming = {
+                    "type": "tuning.warming",
+                    "family": family,
+                    "name": name,
+                    "etaSeconds": tuning_runtime.WARM_BUDGET_SECONDS,
+                }
+                recorded.append(_stamp(warming))
+                yield warming
+                tuning_runtime.request_warm(
+                    family,
+                    minutes=int(os.environ.get("TUNING_WARM_MINUTES") or "30"),
+                )
+            state = await tuning_runtime.wait_until_warm(family)
+            ready = {
+                "type": "tuning.warm",
+                "family": family,
+                "copies": state.get("copies"),
+                "warmUntil": state.get("warmUntil"),
+            }
+            recorded.append(_stamp(ready))
+            yield ready
+
         orchestrator, mode, nodes = build_workflow(
             config,
             user_id,
@@ -288,6 +331,7 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
             managers=managers,
             auto_model=auto_model,
             specs=specs,
+            tuned_by_node=tuned_by_node,
             planner_model=planner_model,
         )
         if not any(node["role"] == "agent" for node in nodes):
@@ -353,6 +397,7 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
                     planner_enabled=config.planner_enabled,
                     planner_model=resolve_model_id(planner_model),
                     usage=result_usage,
+                    usage_by_node=usage_by_node,
                     node_meta=node_meta,
                 ):
                     yield frame
@@ -364,6 +409,16 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
                         accumulated_usage(getattr(result, "accumulated_usage", None))
                         or result_usage
                     )
+                    # Per-node usage: tuned member tokens are recorded as tuned
+                    # usage, not charged to the platform-credit budget.
+                    for node_id, node_result in (
+                        getattr(result, "results", None) or {}
+                    ).items():
+                        node_usage = accumulated_usage(
+                            getattr(node_result, "accumulated_usage", None)
+                        )
+                        if node_usage:
+                            usage_by_node[str(node_id)] = node_usage
                     # A node (the host) paused for the user's answer: surface the
                     # question(s) so the client can resume the same workflow.
                     for interrupt in getattr(result, "interrupts", None) or []:
@@ -560,14 +615,40 @@ async def run_workflow_stream(payload: Any, context: Any) -> AsyncIterator[dict[
                 workflows_repo.mark_run(user_id, workflow_id, run_at=now_iso())
         except Exception:  # noqa: BLE001
             pass
+        # Tuned member tokens are metered as GPU-minutes, never charged again
+        # per token; split them out before charging the platform-gateway budget.
+        tuned_input = 0
+        tuned_output = 0
+        tuned_total = 0
+        if tuned_by_node and user_id:
+            for node_id in tuned_by_node:
+                node_usage = usage_by_node.get(node_id) or {}
+                tuned_input += int(node_usage.get("inputTokens") or 0)
+                tuned_output += int(node_usage.get("outputTokens") or 0)
+                tuned_total += int(node_usage.get("totalTokens") or 0)
+            try:
+                tuning_runtime.record_tuned_usage(
+                    user_id,
+                    {
+                        "inputTokens": tuned_input,
+                        "outputTokens": tuned_output,
+                        "totalTokens": tuned_total,
+                    },
+                )
+            except Exception:  # noqa: BLE001 - accounting never breaks a run
+                pass
         # Charge the run to the user's application budget (best-effort).
         try:
             if user_id and result_usage:
                 quotas.charge_usage(
                     user_id,
                     model=spend_model,
-                    input_tokens=result_usage.get("inputTokens") or 0,
-                    output_tokens=result_usage.get("outputTokens") or 0,
+                    input_tokens=max(
+                        0, int(result_usage.get("inputTokens") or 0) - tuned_input
+                    ),
+                    output_tokens=max(
+                        0, int(result_usage.get("outputTokens") or 0) - tuned_output
+                    ),
                 )
         except Exception:  # noqa: BLE001 - accounting never breaks a run
             pass

@@ -1,0 +1,294 @@
+{
+  "Comment": "Fine-tune one adapter: Prepare -> Train -> poll training job -> Register -> Evaluate. The worker Lambda owns every AWS call and is keyed by tuneId (idempotent); the state machine only sequences steps and routes failures to the fail sink so a failed tune can never look ready.",
+  "StartAt": "Prepare",
+  "TimeoutSeconds": 14400,
+  "States": {
+    "Prepare": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${worker_function_arn}",
+        "Payload": {
+          "action": "prepare",
+          "userId.$": "$.userId",
+          "tuneId.$": "$.tuneId"
+        }
+      },
+      "ResultSelector": {
+        "ok.$": "$.Payload.ok",
+        "status.$": "$.Payload.status"
+      },
+      "ResultPath": "$.prepared",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.TooManyRequestsException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 8,
+          "BackoffRate": 2.0,
+          "MaxDelaySeconds": 60
+        },
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "PreparedOK"
+    },
+    "PreparedOK": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.prepared.ok",
+          "BooleanEquals": true,
+          "Next": "Train"
+        }
+      ],
+      "Default": "Failed"
+    },
+    "Train": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${worker_function_arn}",
+        "Payload": {
+          "action": "train",
+          "userId.$": "$.userId",
+          "tuneId.$": "$.tuneId"
+        }
+      },
+      "ResultSelector": {
+        "ok.$": "$.Payload.ok",
+        "status.$": "$.Payload.status"
+      },
+      "ResultPath": "$.trained",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.TooManyRequestsException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 8,
+          "BackoffRate": 2.0,
+          "MaxDelaySeconds": 60
+        },
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "TrainStarted"
+    },
+    "TrainStarted": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.trained.ok",
+          "BooleanEquals": true,
+          "Next": "WaitForJob"
+        }
+      ],
+      "Default": "Failed"
+    },
+    "WaitForJob": {
+      "Type": "Wait",
+      "Seconds": 60,
+      "Next": "PollJob"
+    },
+    "PollJob": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${worker_function_arn}",
+        "Payload": {
+          "action": "advance",
+          "userId.$": "$.userId",
+          "tuneId.$": "$.tuneId"
+        }
+      },
+      "ResultSelector": {
+        "ok.$": "$.Payload.ok",
+        "status.$": "$.Payload.status",
+        "waiting.$": "$.Payload.waiting"
+      },
+      "ResultPath": "$.polled",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.TooManyRequestsException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 8,
+          "BackoffRate": 2.0,
+          "MaxDelaySeconds": 60
+        },
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "JobCheck"
+    },
+    "JobCheck": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.polled.status",
+          "StringEquals": "failed",
+          "Next": "Failed"
+        },
+        {
+          "Variable": "$.polled.status",
+          "StringEquals": "packaging",
+          "Next": "Register"
+        },
+        {
+          "Variable": "$.polled.status",
+          "StringEquals": "ready",
+          "Next": "Done"
+        }
+      ],
+      "Default": "WaitForJob"
+    },
+    "Register": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${worker_function_arn}",
+        "Payload": {
+          "action": "register",
+          "userId.$": "$.userId",
+          "tuneId.$": "$.tuneId"
+        }
+      },
+      "ResultSelector": {
+        "ok.$": "$.Payload.ok",
+        "status.$": "$.Payload.status"
+      },
+      "ResultPath": "$.registered",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.TooManyRequestsException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 8,
+          "BackoffRate": 2.0,
+          "MaxDelaySeconds": 60
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "Evaluate"
+    },
+    "Evaluate": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${worker_function_arn}",
+        "Payload": {
+          "action": "evaluate",
+          "userId.$": "$.userId",
+          "tuneId.$": "$.tuneId"
+        }
+      },
+      "ResultSelector": {
+        "ok.$": "$.Payload.ok",
+        "status.$": "$.Payload.status"
+      },
+      "ResultPath": "$.evaluated",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 10,
+          "MaxAttempts": 1,
+          "BackoffRate": 1.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "Done"
+    },
+    "MarkFailed": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${worker_function_arn}",
+        "Payload": {
+          "action": "fail",
+          "userId.$": "$.userId",
+          "tuneId.$": "$.tuneId",
+          "error.$": "States.JsonToString($.error)"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "ResultPath": null,
+      "Next": "Failed"
+    },
+    "Failed": {
+      "Type": "Fail",
+      "Error": "FineTuningFailed",
+      "Cause": "Fine-tuning pipeline failed"
+    },
+    "Done": {
+      "Type": "Succeed"
+    }
+  }
+}

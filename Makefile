@@ -185,7 +185,8 @@ floci-build-parallel: \
 	floci-build-ingestion-mark-failed \
 	floci-build-ingestion-watchdog \
 	floci-build-scheduler \
-	floci-build-browser
+	floci-build-browser \
+	floci-build-fine-tuning
 
 # Individual build targets
 floci-build-user-api:
@@ -236,6 +237,9 @@ floci-build-scheduler:
 floci-build-browser:
 	$(MAKE) -C backend/services/mcp/browser package
 
+floci-build-fine-tuning:
+	$(MAKE) -C backend/services/fine-tuning package
+
 # Check and rebuild only Lambdas that have changed key files
 #
 # The shared packages and `registry.json` are watched too, not just the app's own
@@ -281,7 +285,8 @@ floci-artifacts:
 		backend/services/ingestion/ingestion-mark-failed/dist/function.zip \
 		backend/services/ingestion/ingestion-watchdog/dist/function.zip \
 		backend/services/scheduler/dist/function.zip \
-		backend/services/mcp/browser/dist/function.zip; do \
+		backend/services/mcp/browser/dist/function.zip \
+		backend/services/fine-tuning/dist/function.zip; do \
 		[ -f "$$f" ] || missing=1; \
 	done; \
 	if [ "$$missing" = "1" ]; then \

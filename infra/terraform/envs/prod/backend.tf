@@ -32,8 +32,14 @@ locals {
     "https://www.get1agent.com",
     "http://localhost:5173",
   ]
-  scheduler_zip = abspath("${path.module}/../../../../backend/services/scheduler/dist/function.zip")
-  browser_zip   = abspath("${path.module}/../../../../backend/services/mcp/browser/dist/function.zip")
+  scheduler_zip   = abspath("${path.module}/../../../../backend/services/scheduler/dist/function.zip")
+  browser_zip     = abspath("${path.module}/../../../../backend/services/mcp/browser/dist/function.zip")
+  fine_tuning_zip = abspath("${path.module}/../../../../backend/services/fine-tuning/dist/function.zip")
+
+  # Fine-tuning is gated independently because its SageMaker endpoints/training
+  # jobs need GPU service quotas; disabling it leaves the routes/UI in place
+  # (jobs stay queued) without creating SageMaker resources.
+  fine_tuning_enabled = var.enable_backend_lambdas && var.enable_fine_tuning
 
   # Amazon Titan embedding models (in-region) the ingestion + retrieval Lambdas
   # may invoke. Image embeddings are produced only when EMBED_IMAGES=true.
@@ -811,6 +817,13 @@ check "mcp_connections_zip_exists" {
   }
 }
 
+check "fine_tuning_zip_exists" {
+  assert {
+    condition     = !local.fine_tuning_enabled || fileexists(local.fine_tuning_zip)
+    error_message = "fine-tuning zip not found at ${local.fine_tuning_zip}. Run: make -C backend/services/fine-tuning package"
+  }
+}
+
 check "ingestion_dispatcher_zip_exists" {
   assert {
     condition     = !var.enable_ingestion || fileexists(local.ingestion_dispatcher_zip)
@@ -927,6 +940,12 @@ module "user_api" {
   # Guardrails page: the user creates/queries/tests their own Bedrock guardrails.
   enable_guardrail_management = true
 
+  # Fine-tuning: create-job starts the Step Functions pipeline (when the module
+  # is enabled); without it the tune stays queued with an explicit event.
+  step_functions_arns = (
+    local.fine_tuning_enabled ? [module.fine_tuning[0].state_machine_arn] : []
+  )
+
   # The Playground runs tests in and generates tool code with custom-tools; the
   # evaluation lab retrieves through knowledge-mcp and can run agents via the
   # agent-run control plane (direct invoke, service auth). The control-plane
@@ -1032,6 +1051,10 @@ module "user_api" {
     # cannot become an open door.
     REDIS_URL_SSM_PARAM = local.redis_ssm_param_name
     RATELIMIT_BACKEND   = "auto"
+    # Fine-tuning pipeline state machine (empty disables starting jobs).
+    TUNING_STATE_MACHINE_ARN = (
+      local.fine_tuning_enabled ? module.fine_tuning[0].state_machine_arn : ""
+    )
   }
 
   depends_on = [
@@ -1961,6 +1984,34 @@ module "ingestion_dispatcher" {
   depends_on = [module.ingestion]
 }
 
+# --- Fine-tuning (LoRA adapters) ---------------------------------------------
+# Worker Lambda + Step Functions pipeline + 1-minute reconcile/watchdog rules +
+# per-family SageMaker endpoints with base inference components (0 copies at
+# rest). The worker Lambda and state machine are gated on enable_fine_tuning so
+# an account without GPU service quotas can still deploy the rest of the stack.
+
+module "fine_tuning" {
+  count  = local.fine_tuning_enabled ? 1 : 0
+  source = "../../modules/fine_tuning"
+
+  name_prefix           = "get1agent-prod"
+  aws_region            = var.aws_region
+  bucket_name           = module.knowledge_storage[0].bucket_name
+  bucket_arn            = module.knowledge_storage[0].bucket_arn
+  dynamodb_table_name   = module.database[0].table_name
+  dynamodb_table_arn    = module.database[0].table_arn
+  worker_zip            = local.fine_tuning_zip
+  lambda_runtime        = local.backend_python_runtime
+  bedrock_model_arns    = local.bedrock_llm_model_arns
+  enable_xray           = var.enable_xray
+  training_image        = var.tuning_training_image
+  inference_image       = var.tuning_inference_image
+  serving_instance_type = var.tuning_serving_instance_type
+  huggingface_token     = var.huggingface_token
+
+  tags = { Service = "fine-tuning" }
+}
+
 # --- AgentCore agent runtime (Strands worker) + streaming proxy --------------
 
 module "agent_runtime" {
@@ -2009,6 +2060,13 @@ module "agent_runtime" {
   # on each one. The gateway grant below remains for the built-in Web Search
   # connector, the only tool that is still reached through a gateway.
   gateway_arns = local.mcp_gateway_arns
+  # Fine-tuned adapters: invoke the family endpoint + warm the base component.
+  sagemaker_endpoint_arns = (
+    local.fine_tuning_enabled ? module.fine_tuning[0].sagemaker_endpoint_arns : []
+  )
+  sagemaker_inference_component_arns = (
+    local.fine_tuning_enabled ? module.fine_tuning[0].sagemaker_inference_component_arns : []
+  )
 
   jwt_discovery_url    = "https://${var.auth_domain}/.well-known/openid-configuration"
   jwt_allowed_audience = [var.auth_audience]
@@ -2070,6 +2128,9 @@ module "agent_runtime" {
       AWS_REGION         = var.aws_region
       AWS_DEFAULT_REGION = var.aws_region
     },
+    # Tuned-model routing: TUNING_ENDPOINT_<FAMILY> / TUNING_BASE_COMPONENT_<FAMILY>
+    # plus TUNING_SERVE_MODE=sagemaker for the agent runtime.
+    local.fine_tuning_enabled ? module.fine_tuning[0].runtime_env : {},
     # AgentCore Runtime's ADOT collector exports the runtime's spans to
     # CloudWatch + X-Ray (the AWS-native path for Strands). No vendor SDK.
     var.enable_tracing ? {

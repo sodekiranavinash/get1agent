@@ -328,6 +328,7 @@ export function AgentEventsPanel({
                 <RunTimeline
                   plan={run.plan}
                   planning={run.planning}
+                  tuningWarming={run.tuningWarming}
                   skills={run.skills}
                   memory={run.memory}
                   attachments={run.attachments}

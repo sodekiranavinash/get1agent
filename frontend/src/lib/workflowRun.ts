@@ -100,6 +100,8 @@ export type WorkflowRunFields = {
   model?: string
   /** True when the run was routed: the user picked Auto, not this model. */
   auto?: boolean
+  /** Present while a tuned member's base family is being warmed for this run. */
+  tuningWarming?: { family: string; name?: string; etaSeconds?: number }
   handoffs: WorkflowHandoff[]
   answer: string
   error?: string
@@ -133,6 +135,8 @@ export type WorkflowRunEvent =
   | { type: 'node.started'; nodeId: string; nodeName?: string; agentName?: string; at?: number }
   | { type: 'node.handoff'; from: string[]; to: string[]; message?: string; at?: number }
   | { type: 'node.completed'; nodeId: string; status: string; usage?: AgentUsage; at?: number }
+  | { type: 'tuning.warming'; family: string; name?: string; etaSeconds?: number }
+  | { type: 'tuning.warm'; family: string; copies?: number; warmUntil?: string | null }
   | { type: 'plan'; steps: WorkflowPlanStep[]; model?: string | null; at?: number }
   | { type: 'node.skipped'; nodeId: string; at?: number }
   | { type: 'node.stream'; nodeId: string; event: AgentRunEvent }

@@ -294,6 +294,7 @@ async def run_planned_swarm(
     planner_enabled: bool = True,
     planner_model: str = "",
     usage: dict[str, Any] | None = None,
+    usage_by_node: dict[str, dict[str, Any]] | None = None,
     node_meta: dict[str, dict[str, Any]] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Plan the run, execute every planned step, then write the answer.
@@ -370,6 +371,8 @@ async def run_planned_swarm(
             state=state,
         ):
             yield frame
+        if usage_by_node is not None:
+            _merge_usage(usage_by_node.setdefault(node_id, {}), step_usage)
         _merge_usage(usage, step_usage)
         if state["interrupted"]:
             return

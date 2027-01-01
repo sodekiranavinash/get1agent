@@ -91,6 +91,8 @@ export type ChatTurn = {
   planning: boolean
   /** Present when the agent paused to ask the user a clarifying question. */
   humanQuestion?: ChatQuestion
+  /** Present while a tuned model's base family is being warmed for this run. */
+  tuningWarming?: { family: string; name?: string; etaSeconds?: number }
   /** Skills folded into the system prompt for this run (not tools). */
   skills: AgentSkillRef[]
   /** Long-term memory records injected into this run's model calls. */

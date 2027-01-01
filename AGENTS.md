@@ -110,6 +110,7 @@ prompts/agent/         agent runtime: system-prompt blocks, planner, router, HIT
 prompts/workflow/      multi-agent host / member orchestration
 prompts/ai-assistant/  the in-product assistant: rules, scaffolds, classifier
 prompts/evals/         the RAG answer generator (RAGAS itself brings its own)
+prompts/fine-tuning/   dataset pair synthesis + judge prompts
 prompts/ingestion/     knowledge-graph extraction
 prompts/custom-tools/  MCP tool generator
 prompts/vault/         provider connectivity probe
@@ -197,6 +198,11 @@ chunks or postings in DynamoDB.
 | AI Assistant eval case | `USER#<userId>` | `AIEVAL#<runId>#CASE#<caseId>` | — (small metrics + checks; artifact in S3) |
 | AI Assistant rate window | `RATE#ai-assistant:<kind>#<bucket>` | `W#<window>` | — (TTL; per-IP-hash or per-user counter; DynamoDB fallback) |
 | AI Assistant settings | `PLATFORM#SETTINGS` | `#AI_ASSISTANT` | — (kill switch, models, limits) |
+| Fine-tuning job | `USER#<userId>` | `TUNE#<tuneId>` | — (status/stage/metrics; dataset + adapter in S3) |
+| Fine-tuning event | `USER#<userId>` | `TUNE#<tuneId>#EVENT#<ts>#<seq>` | — (stage timeline) |
+| Fine-tuning platform limits | `PLATFORM#TUNING` | `#LIMITS` | — (admin defaults for every user) |
+| Fine-tuning warm state | `PLATFORM#TUNING` | `FAMILY#<family>` | — (per base family, not per tune) |
+| Fine-tuning usage | `USER#<userId>` | `TUNEUSAGE#M#<YYYY-MM>` / `TUNEUSAGE#D#<YYYY-MM-DD>` | — (TTL; atomic `ADD`) |
 
 AI Assistant (the in-product assistant, `docs/design/ai-assistant-architecture.md`) owns the
 `AI_ASSISTANT*`/`RATE#ai-assistant` prefixes so nothing it writes can surface in the agent
@@ -854,8 +860,44 @@ each.
   `CUSTOM_TOOLS_MCP_FUNCTION` and filters by the selected `<slug>/<tool>` names.
   Custom servers are also offered to skills (`_available_mcp_servers`).
 
-### Agent skills
+### Fine-tuning (LoRA adapters)
 
+- **A user-facing tune, not a training platform.** `/fine-tuning` (sidebar
+  `build`) trains a private **LoRA adapter** with **QLoRA** on one of three
+  open-weight base models (`core/tuning.py:BASES` — `Qwen3-4B-Instruct-2507`,
+  `Llama-3.2-3B-Instruct`, `Phi-4-mini-instruct` by default; an 8B "quality"
+  tier is opt-in). Training runs on **SageMaker AI Training Jobs**
+  (`ml.g5.2xlarge`, Managed Spot + checkpointing) via a Step Functions pipeline
+  (`prepare → createTrainingJob.sync → package → register → evaluate`).
+- **Time is bounded, not the upload.** The budget is tokens + optimiser steps
+  (`quick` 250 k/150, `standard` 1 M/400, `thorough` 2.5 M/800), and Prepare
+  dedupes then **stratified-subsamples** the file to fit — so a larger upload
+  buys coverage, not duration. Never promise under ~8 minutes: provisioning +
+  weight load is the floor.
+- **Serving is multi-LoRA and warm-on-demand.** One vLLM endpoint per base
+  family at **0 copies**; each tune is a **SageMaker adapter inference
+  component** borrowing its base's compute, so N tenants share one GPU. An
+  adapter *cannot* serve while its base has zero copies → warmth is modelled
+  **per family** (`PLATFORM#TUNING`/`FAMILY#<family>`), 30-min session, 10-min
+  idle cool, 60-min hard cap, reconciled by a 1-minute Lambda.
+- **Pickers only offer warm families**; a saved `model: "tuned:<id>"` never
+  breaks — a cold one auto-warms and streams `tuning.warming`.
+- **Runtime integration.** `agentflow` resolves `tuned:<tuneId>` to a
+  **SigV4-signed** call on
+  `/endpoints/<ep>/inference-components/<ic>/openai/v1`, reusing the
+  OpenAI-compatible path the Vault providers already use, so tools, citations,
+  memory and the frame contract are unchanged. No Bedrock Guardrail applies.
+- **Limits are data.** `code default < platform default (admin, all users) <
+  per-user override (admin, one account)`, resolved per request:
+  `GET/POST/DELETE /v1/admin/tuning/limits` and
+  `GET/POST /v1/admin/users/{userId}/tuning`, both editable on `/admin/tuning`.
+  Defaults: 3 trainings/month, 5 active adapters, 300 warm min/month.
+- **Design + quality gates:** [`docs/design/fine-tuning.md`](docs/design/fine-tuning.md)
+  (§5.5 the time budget, §9 train/serve parity, rejection sampling, acceptance
+  criteria, symptom→fix). Fine-tuning teaches **behaviour**, not facts — the
+  same upload can also be indexed into a KB for retrieval.
+
+### Agent skills
 - `agent-skills` CRUD is part of **`user-api`** — a user's reusable skills in the
   **strands format**: YAML frontmatter (`name`, `description`, `allowed-tools`)
   plus a markdown body. Routes: `GET/POST /v1/agent-skills`,
@@ -1138,7 +1180,7 @@ docs** — it has its own space on purpose.
 - **The corpus is generated from the repository** and ingested through the normal
   pipeline — `backend/ai-assistant/tools/` reads `frontend/src/content/docs.ts`, the real
   route table (nested routes included), the sidebar registries and the **enforced
-  limit constants**, then writes 48 documents to `backend/ai-assistant/knowledge/`. `make
+  limit constants**, then writes 51 documents to `backend/ai-assistant/knowledge/`. `make
   ai-assistant-knowledge` regenerates; `make ai-assistant-knowledge-verify` fails CI when the
   committed corpus is stale. It also emits `backend/ai-assistant/src/features.json` (the
   deep-link allow-list) and `frontend/src/content/aiAssistantStarters.ts` (the widget's

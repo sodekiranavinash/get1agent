@@ -87,6 +87,13 @@ export const sidebarLinks: SidebarLink[] = [
     section: 'build',
   },
   {
+    to: '/fine-tuning',
+    label: 'Fine-tuning',
+    tooltip: 'Train a private LoRA adapter',
+    icon: FlaskConical,
+    section: 'build',
+  },
+  {
     to: '/traces',
     label: 'Traces',
     tooltip: 'Traces',

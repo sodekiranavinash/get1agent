@@ -1,5 +1,5 @@
 {
-  "count": 50,
+  "count": 51,
   "documents": [
     {
       "audience": "user",
@@ -314,10 +314,10 @@
     },
     {
       "audience": "user",
-      "chars": 4306,
+      "chars": 4382,
       "fileName": "feature-index.md",
       "group": "Features",
-      "hash": "5be76de8812fd63c",
+      "hash": "b77323698ddd1c1a",
       "id": "feature-index",
       "route": "/dashboard",
       "source": "navigation",
@@ -329,6 +329,21 @@
         "find"
       ],
       "title": "Feature index \u2014 every page in the workspace"
+    },
+    {
+      "audience": "user",
+      "chars": 3020,
+      "fileName": "fine-tuning.md",
+      "group": "Manage",
+      "hash": "2482d1f8994dd81b",
+      "id": "fine-tuning",
+      "route": "/fine-tuning",
+      "source": "docs",
+      "tags": [
+        "docs",
+        "manage"
+      ],
+      "title": "Fine-tuning"
     },
     {
       "audience": "public",
