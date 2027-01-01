@@ -48,6 +48,16 @@ locals {
     TUNING_SERVE_MODE      = "sagemaker"
   }
 
+  serving_instance_pools = [
+    for index, instance_type in concat(
+      [var.serving_instance_type],
+      var.serving_fallback_instance_types,
+      ) : {
+      InstanceType = instance_type
+      Priority     = index + 1
+    }
+  ]
+
   container_envs = {
     for family, cfg in var.endpoint_families : family => jsonencode(merge(
       {
@@ -350,7 +360,7 @@ resource "aws_cloudformation_stack" "family" {
     endpoint_name        = local.endpoint_names[each.key]
     base_component_name  = local.base_component_names[each.key]
     execution_role_arn   = aws_iam_role.serving.arn
-    instance_type        = each.value.instance_type != "" ? each.value.instance_type : var.serving_instance_type
+    instance_pools       = jsonencode(local.serving_instance_pools)
     inference_image      = var.inference_image
     container_env        = local.container_envs[each.key]
     tags = jsonencode([

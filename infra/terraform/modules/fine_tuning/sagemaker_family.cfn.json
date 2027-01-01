@@ -10,10 +10,11 @@
         "ProductionVariants": [
           {
             "VariantName": "AllTraffic",
-            "InstanceType": "${instance_type}",
+            "InstancePools": ${instance_pools},
             "InitialInstanceCount": 1,
             "ModelDataDownloadTimeoutInSeconds": 3600,
             "ContainerStartupHealthCheckTimeoutInSeconds": 3600,
+            "VariantInstanceProvisionTimeoutInSeconds": 1200,
             "ManagedInstanceScaling": {
               "Status": "ENABLED",
               "MinInstanceCount": 0,

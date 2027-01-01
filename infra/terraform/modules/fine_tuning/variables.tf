@@ -71,7 +71,13 @@ variable "inference_image" {
 variable "serving_instance_type" {
   type        = string
   default     = "ml.g6.xlarge"
-  description = "Instance type for the per-family SageMaker endpoints"
+  description = "Primary instance type for the per-family SageMaker endpoints"
+}
+
+variable "serving_fallback_instance_types" {
+  type        = list(string)
+  default     = ["ml.g5.2xlarge", "ml.g5.xlarge", "ml.g5.4xlarge", "ml.g6e.xlarge"]
+  description = "Fallback instance types (priority order) for SageMaker heterogeneous instance pools when the primary type has insufficient capacity"
 }
 
 variable "endpoint_families" {
