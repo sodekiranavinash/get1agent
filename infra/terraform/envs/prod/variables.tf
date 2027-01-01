@@ -440,7 +440,7 @@ variable "tuning_serving_region" {
 variable "tuning_inference_image" {
   type        = string
   default     = ""
-  description = "vLLM/LMI SageMaker inference image for the per-family tuned endpoints (empty = resolve the DJL LMI image in tuning_serving_region)"
+  description = "SageMaker vLLM inference image for the per-family tuned endpoints (empty = resolve the vLLM DLC image in tuning_serving_region)"
 }
 
 variable "tuning_serving_instance_type" {

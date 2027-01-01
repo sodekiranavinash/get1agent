@@ -4,7 +4,7 @@ locals {
   function_name   = "${var.name_prefix}-fine-tuning"
   account_id      = data.aws_caller_identity.current.account_id
   serving_region  = trimspace(var.serving_region) != "" ? trimspace(var.serving_region) : var.aws_region
-  inference_image = trimspace(var.inference_image) != "" ? trimspace(var.inference_image) : "763104351884.dkr.ecr.${local.serving_region}.amazonaws.com/djl-inference:0.40.0-lmi31.0.0-cu130-v1.1"
+  inference_image = trimspace(var.inference_image) != "" ? trimspace(var.inference_image) : "763104351884.dkr.ecr.${local.serving_region}.amazonaws.com/vllm:server-sagemaker-cuda-v2.11"
 
   endpoint_names = {
     for family in keys(var.endpoint_families) :
@@ -74,7 +74,6 @@ locals {
         SM_VLLM_TOOL_CALL_PARSER         = cfg.tool_parser
         SM_VLLM_MAX_MODEL_LEN            = tostring(cfg.max_model_len)
         SM_VLLM_GPU_MEMORY_UTILIZATION   = "0.85"
-        HF_HUB_ENABLE_HF_TRANSFER        = "1"
       },
       cfg.chat_template != "" ? { SM_VLLM_CHAT_TEMPLATE = cfg.chat_template } : {},
       var.huggingface_token != "" ? { HF_TOKEN = var.huggingface_token } : {},
@@ -273,6 +272,7 @@ resource "aws_iam_role_policy" "serving" {
           "ecr:GetDownloadUrlForLayer",
         ]
         Resource = [
+          "arn:aws:ecr:${local.serving_region}:763104351884:repository/vllm",
           "arn:aws:ecr:${local.serving_region}:763104351884:repository/djl-inference",
         ]
       },

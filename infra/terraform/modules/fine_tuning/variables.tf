@@ -71,7 +71,7 @@ variable "training_image" {
 variable "inference_image" {
   type        = string
   default     = ""
-  description = "vLLM/LMI inference image used for the multi-LoRA family endpoints (empty = resolve the DJL LMI image in serving_region)"
+  description = "SageMaker vLLM inference image used for the multi-LoRA family endpoints (empty = resolve the vLLM DLC image in serving_region)"
 }
 
 variable "serving_instance_type" {

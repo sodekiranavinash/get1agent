@@ -11,6 +11,7 @@
           {
             "VariantName": "AllTraffic",
             "InstancePools": ${instance_pools},
+            "InferenceAmiVersion": "al2023-ami-sagemaker-inference-gpu-4-1",
             "InitialInstanceCount": 1,
             "ModelDataDownloadTimeoutInSeconds": 3600,
             "ContainerStartupHealthCheckTimeoutInSeconds": 3600,
@@ -57,7 +58,7 @@
           }
         },
         "RuntimeConfig": {
-          "CopyCount": 0
+          "CopyCount": 1
         },
         "Tags": ${tags}
       }
