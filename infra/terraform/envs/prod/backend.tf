@@ -22,6 +22,19 @@ locals {
   ingestion_watchdog_zip   = abspath("${path.module}/../../../../backend/services/ingestion/ingestion-watchdog/dist/function.zip")
   agent_run_zip            = abspath("${path.module}/../../../../backend/services/agent-run/dist/function.zip")
   agent_run_microvm_zip    = abspath("${path.module}/../../../../backend/services/agent-run/dist/microvm.zip")
+  agent_run_dir            = abspath("${path.module}/../../../../backend/services/agent-run")
+
+  # Content-addressed by the *microvm source files*, not the zipped bytes:
+  # `zip` stores checkout mtimes, so hashing the zip made the artifact key change
+  # on every CI run and forced an unnecessary update of the Lambda MicroVM image
+  # (which then hits the AWS provider's base_image_version drift bug).
+  microvm_source_hash = sha256(join("|", [
+    filesha256("${local.agent_run_dir}/proxy.mjs"),
+    filesha256("${local.agent_run_dir}/microvm/app.mjs"),
+    filesha256("${local.agent_run_dir}/microvm/Dockerfile"),
+    filesha256("${local.agent_run_dir}/microvm/package.json"),
+    filesha256("${local.agent_run_dir}/microvm/package-lock.json"),
+  ]))
   # AI Assistant (the in-product assistant): the stateless guest Lambda and the MicroVM
   # artifact (Dockerfile + Node proxy) that Lambda builds into an image.
   ai_assistant_zip = abspath("${path.module}/../../../../backend/ai-assistant/dist/function.zip")
@@ -2034,7 +2047,7 @@ module "agent_runtime" {
   artifact_bucket = module.knowledge_storage[0].bucket_name
   # Content-addressed so a rebuilt zip produces a new image version in place
   # (rather than a forced replace that collides on the stable image name).
-  microvm_artifact_key    = "microvms/agent-run-${substr(filesha256(local.agent_run_microvm_zip), 0, 16)}.zip"
+  microvm_artifact_key    = "microvms/agent-run-${substr(local.microvm_source_hash, 0, 16)}.zip"
   microvm_max_run_seconds = 1500
 
   dynamodb_table_arns   = [module.database[0].table_arn]

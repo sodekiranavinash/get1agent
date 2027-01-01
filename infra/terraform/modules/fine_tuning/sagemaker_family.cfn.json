@@ -31,9 +31,7 @@
       "DependsOn": ["EndpointConfig"],
       "Properties": {
         "EndpointName": "${endpoint_name}",
-        "EndpointConfigName": {
-          "Ref": "EndpointConfig"
-        }
+        "EndpointConfigName": "${endpoint_config_name}"
       }
     },
     "BaseInferenceComponent": {
@@ -41,9 +39,7 @@
       "DependsOn": ["Endpoint"],
       "Properties": {
         "InferenceComponentName": "${base_component_name}",
-        "EndpointName": {
-          "Ref": "Endpoint"
-        },
+        "EndpointName": "${endpoint_name}",
         "VariantName": "AllTraffic",
         "Specification": {
           "Container": {
@@ -68,14 +64,10 @@
   },
   "Outputs": {
     "EndpointName": {
-      "Value": {
-        "Ref": "Endpoint"
-      }
+      "Value": "${endpoint_name}"
     },
     "BaseInferenceComponentName": {
-      "Value": {
-        "Ref": "BaseInferenceComponent"
-      }
+      "Value": "${base_component_name}"
     }
   }
 }
