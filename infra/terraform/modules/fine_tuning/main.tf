@@ -27,17 +27,9 @@ locals {
   }
   adapter_component_arn_pattern = "arn:aws:sagemaker:${var.aws_region}:${local.account_id}:inference-component/tune-*"
 
-  # Variables the agent runtime also needs to reach a tuned adapter:
-  # endpoint_for() / base_component_for() read TUNING_ENDPOINT_<FAMILY> and
-  # TUNING_BASE_COMPONENT_<FAMILY>. Names are prefixed so the prod stack never
-  # collides with a local `tuned-<family>` endpoint in the same account.
-  runtime_env = merge(
-    {
-      TUNING_SERVE_MODE          = "sagemaker"
-      TUNING_WARM_MINUTES        = "30"
-      TUNING_WARM_BUDGET_SECONDS = "240"
-      TUNING_CONTEXT_WINDOW      = "8192"
-    },
+  # Worker Lambda: one explicit override per family (the Lambda environment has
+  # a 4 KB map limit, not a 50-entry limit).
+  family_env = merge(
     {
       for family in keys(var.endpoint_families) :
       "TUNING_ENDPOINT_${upper(family)}" => local.endpoint_names[family]
@@ -47,6 +39,14 @@ locals {
       "TUNING_BASE_COMPONENT_${upper(family)}" => local.base_component_names[family]
     },
   )
+
+  # AgentCore runtime: endpoint_for()/base_component_for() derive the same
+  # prefixed names from ONE env var. The runtime enforces a 50-variable map
+  # limit, so we must not add per-family variables there.
+  runtime_env = {
+    TUNING_RESOURCE_PREFIX = var.name_prefix
+    TUNING_SERVE_MODE      = "sagemaker"
+  }
 
   container_envs = {
     for family, cfg in var.endpoint_families : family => jsonencode(merge(
@@ -93,6 +93,7 @@ module "worker" {
 
   environment = merge(
     local.runtime_env,
+    local.family_env,
     {
       DYNAMODB_TABLE                   = var.dynamodb_table_name
       S3_BUCKET                        = var.bucket_name

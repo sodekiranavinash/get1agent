@@ -95,6 +95,15 @@ class ResolveTests(unittest.TestCase):
             self.assertEqual(tuning.endpoint_for("qwen"), "custom-ep")
             self.assertEqual(tuning.base_component_for("qwen"), "custom-base")
 
+    def test_resource_prefix_namespaces_endpoints_and_components(self) -> None:
+        with mock.patch.dict(
+            "os.environ",
+            {"TUNING_RESOURCE_PREFIX": "get1agent-prod"},
+            clear=False,
+        ):
+            self.assertEqual(tuning.endpoint_for("qwen"), "get1agent-prod-tuned-qwen")
+            self.assertEqual(tuning.base_component_for("qwen"), "get1agent-prod-qwen-base")
+
 
 class EndpointUrlTests(unittest.TestCase):
     def test_route_targets_the_adapter_component(self) -> None:

@@ -12,7 +12,6 @@
             "VariantName": "AllTraffic",
             "InstanceType": "${instance_type}",
             "InitialInstanceCount": 1,
-            "InitialVariantWeight": 1.0,
             "ModelDataDownloadTimeoutInSeconds": 3600,
             "ContainerStartupHealthCheckTimeoutInSeconds": 3600,
             "ManagedInstanceScaling": {

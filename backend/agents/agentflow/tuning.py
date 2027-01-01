@@ -52,14 +52,29 @@ def parse_tuned_id(model_id: object) -> str:
     return tune_id
 
 
+def resource_prefix() -> str:
+    """Optional namespace for endpoint/component names (e.g. ``get1agent-prod``).
+
+    One env var instead of two per family keeps the AgentCore runtime's
+    environment-variable map under its 50-variable limit.
+    """
+    return os.environ.get("TUNING_RESOURCE_PREFIX", "").strip().strip("-")
+
+
 def endpoint_for(family: str) -> str:
     override = os.environ.get(f"TUNING_ENDPOINT_{family.upper()}", "").strip()
-    return override or f"tuned-{family}"
+    if override:
+        return override
+    prefix = resource_prefix()
+    return f"{prefix}-tuned-{family}" if prefix else f"tuned-{family}"
 
 
 def base_component_for(family: str) -> str:
     override = os.environ.get(f"TUNING_BASE_COMPONENT_{family.upper()}", "").strip()
-    return override or f"{family}-base"
+    if override:
+        return override
+    prefix = resource_prefix()
+    return f"{prefix}-{family}-base" if prefix else f"{family}-base"
 
 
 def resolve_tuned_model(user_id: str, model_id: object) -> dict[str, object]:
