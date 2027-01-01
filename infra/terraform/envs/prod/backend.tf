@@ -2021,6 +2021,16 @@ module "fine_tuning" {
   inference_image       = var.tuning_inference_image
   serving_instance_type = var.tuning_serving_instance_type
   huggingface_token     = var.huggingface_token
+  # Capacity is constrained in ap-south-1 (ml.g6.xlarge has no on-demand
+  # endpoint capacity and other types have default quota 1-2). Start with the
+  # default Qwen family only so its endpoint can claim one available pool slot;
+  # add llama/phi/mistral once a fitting instance type has quota headroom.
+  endpoint_families = {
+    qwen = {
+      model_id    = "Qwen/Qwen3-4B-Instruct-2507"
+      tool_parser = "hermes"
+    }
+  }
 
   tags = { Service = "fine-tuning" }
 }
