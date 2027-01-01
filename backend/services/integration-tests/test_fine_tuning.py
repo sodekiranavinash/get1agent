@@ -402,6 +402,48 @@ def test_unready_or_foreign_tuned_models_are_refused_on_save():
     )
 
 
+def test_compare_route_returns_base_and_tuned_answers(monkeypatch):
+    sub = _sub()
+    _ready_tune(sub, "tune_compare")
+    monkeypatch.setenv("FINE_TUNING_FUNCTION", "get1agent-prod-fine-tuning")
+
+    def fake_invoke(payload):
+        assert payload["action"] == "compare"
+        assert payload["userId"]
+        return {
+            "ok": True,
+            "tuneId": payload["tuneId"],
+            "name": "Voice",
+            "family": "qwen",
+            "baseId": "qwen3-4b",
+            "question": payload["question"],
+            "base": {"answer": "base answer", "latencyMs": 10, "usage": {}},
+            "tuned": {"answer": "tuned answer", "latencyMs": 11, "usage": {}},
+        }
+
+    monkeypatch.setattr(user_api, "_invoke_fine_tuning", fake_invoke)
+    payload = _call(
+        "POST",
+        "/v1/fine-tuning/compare",
+        {"tuneId": "tune_compare", "question": "What is the policy?"},
+    )
+    assert payload["base"]["answer"] == "base answer"
+    assert payload["tuned"]["answer"] == "tuned answer"
+    assert payload["baseLabel"] == "Qwen3 4B Instruct"
+
+
+def test_compare_route_refuses_unready_tune():
+    sub = _sub()
+    if tuning_repo.get_tune(sub, "tune_compare_queued") is None:
+        _make_tune(sub, "tune_compare_queued")
+    _call(
+        "POST",
+        "/v1/fine-tuning/compare",
+        {"tuneId": "tune_compare_queued", "question": "Hi?"},
+        expect=409,
+    )
+
+
 def test_workflow_host_stays_a_platform_model():
     sub = _sub()
     model = _ready_tune(sub, "tune_host_ready")

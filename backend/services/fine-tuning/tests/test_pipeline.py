@@ -183,6 +183,46 @@ class ServeTests(unittest.TestCase):
         self.assertEqual(spec["Environment"], {"HF_TOKEN": "hf_test"})
 
 
+class CompareTests(unittest.TestCase):
+    def test_compare_in_fake_mode_returns_both_sides(self):
+        with mock.patch.dict("os.environ", {"TUNING_MODE": "fake"}):
+            with mock.patch.object(
+                steps, "_require", return_value={
+                    "tuneId": "tune_abc",
+                    "userId": "u_1",
+                    "name": "Voice",
+                    "status": "ready",
+                    "family": "qwen",
+                    "baseId": "qwen3-4b",
+                }
+            ):
+                result = steps.compare(
+                    {"userId": "u_1", "tuneId": "tune_abc", "question": "Hello?"}
+                )
+        self.assertTrue(result["ok"])
+        self.assertIn("base", result)
+        self.assertIn("tuned", result)
+        self.assertEqual(result["baseLabel"], "Qwen3 4B Instruct")
+
+    def test_compare_refuses_unfinished_tune(self):
+        with mock.patch.object(
+            steps, "_require", return_value={
+                "tuneId": "tune_abc",
+                "userId": "u_1",
+                "status": "training",
+            }
+        ):
+            result = steps.compare(
+                {"userId": "u_1", "tuneId": "tune_abc", "question": "Hello?"}
+            )
+        self.assertFalse(result["ok"])
+
+    def test_set_copies_fake_returns_ok(self):
+        with mock.patch.dict("os.environ", {"TUNING_MODE": "fake"}):
+            result = steps.set_copies({"family": "qwen", "copies": 0})
+        self.assertEqual(result, {"ok": True, "family": "qwen", "copies": 0, "fake": True})
+
+
 class HandlerTests(unittest.TestCase):
     def test_unknown_action_lists_the_known_ones(self):
         response = lambda_handler_module.lambda_handler({"action": "nope"}, None)

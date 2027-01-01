@@ -970,6 +970,9 @@ module "user_api" {
       module.custom_tools[0].function_arn,
       module.knowledge_mcp[0].function_arn,
     ],
+    # Fine-tuning: warm/cool copy count and the tuned-vs-base comparison both
+    # run through the worker Lambda, which holds the SageMaker permissions.
+    local.fine_tuning_enabled ? [module.fine_tuning[0].function_arn] : [],
     # AI Assistant evaluation: the eval worker invokes the assistant's own
     # function once per case (a direct invoke, never API Gateway) and scores
     # the answer with RAGAS here.
@@ -1064,9 +1067,13 @@ module "user_api" {
     # cannot become an open door.
     REDIS_URL_SSM_PARAM = local.redis_ssm_param_name
     RATELIMIT_BACKEND   = "auto"
-    # Fine-tuning pipeline state machine (empty disables starting jobs).
+    # Fine-tuning pipeline state machine + worker (empty disables starting jobs
+    # and the warm/compare helper calls).
     TUNING_STATE_MACHINE_ARN = (
       local.fine_tuning_enabled ? module.fine_tuning[0].state_machine_arn : ""
+    )
+    FINE_TUNING_FUNCTION = (
+      local.fine_tuning_enabled ? module.fine_tuning[0].function_name : ""
     )
   }
 

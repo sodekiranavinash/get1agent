@@ -279,6 +279,7 @@ ROUTES = {
         ("GET", "/v1/fine-tuning/jobs/{id}"),
         ("DELETE", "/v1/fine-tuning/jobs/{id}"),
         ("POST", "/v1/fine-tuning/warm"),
+        ("POST", "/v1/fine-tuning/compare"),
         ("GET", "/v1/agents/{id}/runs"),
         ("GET", "/v1/workflows"),
         ("POST", "/v1/workflows"),
@@ -1166,6 +1167,8 @@ def main() -> int:
         ),
         # Playground: run tests in + generate tool code with the custom-tools Lambda.
         "CUSTOM_TOOLS_FUNCTION": FUNCTIONS["custom_tools"],
+        # Fine-tuning warm/cool + base-vs-tuned comparison direct-invokes the worker.
+        "FINE_TUNING_FUNCTION": FUNCTIONS["fine_tuning"],
         "CUSTOM_TOOLS_GENERATOR_MODEL": os.environ.get(
             "CUSTOM_TOOLS_GENERATOR_MODEL", "zai.glm-4.7-flash"
         ),

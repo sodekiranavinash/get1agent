@@ -114,6 +114,11 @@ const MemoryPage = lazy(() =>
 const FineTuningPage = lazy(() =>
   import('./pages/FineTuningPage').then((m) => ({ default: m.FineTuningPage })),
 )
+const FineTuningComparePage = lazy(() =>
+  import('./pages/FineTuningComparePage').then((m) => ({
+    default: m.FineTuningComparePage,
+  })),
+)
 const McpOAuthCallbackPage = lazy(() =>
   import('./pages/McpOAuthCallbackPage').then((m) => ({
     default: m.McpOAuthCallbackPage,
@@ -310,6 +315,7 @@ function App() {
             <Route path="/guardrails" element={<GuardrailsPage />} />
             <Route path="/memory" element={<MemoryPage />} />
             <Route path="/fine-tuning" element={<FineTuningPage />} />
+            <Route path="/fine-tuning/compare" element={<FineTuningComparePage />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Route>
           {/* Full-screen, chrome-free trace explorer (no sidebar/navbar). */}

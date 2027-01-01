@@ -668,6 +668,15 @@ locals {
       throttle_burst_limit = 10
       throttle_rate_limit  = 5
     }
+    fine_tuning_compare = {
+      method               = "POST"
+      path                 = "/v1/fine-tuning/compare"
+      lambda_invoke_arn    = module.user_api[0].invoke_arn
+      lambda_function_name = module.user_api[0].function_name
+      authorization_type   = "JWT"
+      throttle_burst_limit = 10
+      throttle_rate_limit  = 5
+    }
     security_reports_list = {
       method               = "GET"
       path                 = "/v1/security/reports"

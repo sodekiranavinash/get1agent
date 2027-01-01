@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
+  ArrowLeftRight,
   Brain,
   Flame,
   FlaskConical,
@@ -70,6 +72,7 @@ function PageSkeleton() {
 
 export function FineTuningPage() {
   const api = useApiClient()
+  const navigate = useNavigate()
   const [overview, setOverview] = useState<TuningOverview | null>(null)
   const [jobs, setJobs] = useState<Tune[]>([])
   const [loading, setLoading] = useState(true)
@@ -158,6 +161,11 @@ export function FineTuningPage() {
         description="Train a private LoRA adapter that speaks in your format and voice. It learns behaviour, not facts — attach a knowledge base for those. Models are cold by default and warm on demand."
         badge="Preview"
         badgeVariant="info"
+        secondaryAction={{
+          label: 'Compare answers',
+          icon: <ArrowLeftRight className="h-4 w-4" />,
+          onClick: () => navigate('/fine-tuning/compare'),
+        }}
         action={{
           label: 'New fine-tune',
           icon: <FlaskConical className="h-4 w-4" />,
@@ -676,6 +684,18 @@ function CreateTuneDialog({
           className="hidden"
           onChange={(event) => setFile(event.target.files?.[0] ?? null)}
         />
+
+        <p className="text-[11.5px] text-muted">
+          Not sure where to start?{' '}
+          <a
+            href="/fine-tuning-sample.md"
+            download="kestrel-and-clover-playbook.md"
+            className="font-medium text-accent underline-offset-2 hover:underline"
+          >
+            Download a sample training document
+          </a>{' '}
+          — a 100 KB house-voice playbook built to test your first fine-tune.
+        </p>
 
         {tooBig ? (
           <p className="text-[12px] text-warning">

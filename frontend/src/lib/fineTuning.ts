@@ -257,6 +257,37 @@ export function warmFamily(
   return api.post(`/v1/fine-tuning/warm`, { family, action, minutes })
 }
 
+export type TuneCompareSide = {
+  answer: string
+  latencyMs: number
+  usage?: {
+    promptTokens?: number | null
+    completionTokens?: number | null
+    totalTokens?: number | null
+  }
+}
+
+export type TuneCompareResult = {
+  ok: boolean
+  tuneId: string
+  name: string
+  baseId: string
+  baseLabel: string
+  baseModelId: string
+  family: string
+  question: string
+  base: TuneCompareSide
+  tuned: TuneCompareSide
+}
+
+/** Ask the same question to the base model and the tuned adapter. */
+export function compareTuned(
+  api: ApiClient,
+  payload: { tuneId: string; question: string },
+): Promise<TuneCompareResult> {
+  return api.post<TuneCompareResult>('/v1/fine-tuning/compare', payload)
+}
+
 /** `Warm · 24:31` — the countdown the user watches, from the server's clock. */
 export function warmRemainingSeconds(warm: WarmState | undefined): number {
   if (!warm?.warm || !warm.warmUntil) return 0

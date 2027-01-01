@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import hashlib
 import io
 import tarfile
@@ -579,6 +580,121 @@ def _fail(sub: str, tune_id: str, reason: str) -> dict[str, Any]:
     return {"ok": False, "status": "failed", "error": reason}
 
 
+def set_copies(event: dict[str, Any]) -> dict[str, Any]:
+    """Set a family base component's desired copy count (0 idle / 1 warm)."""
+    family = str(event.get("family") or "").strip().lower()
+    if not family:
+        return {"ok": False, "error": "family is required"}
+    try:
+        copies = max(0, int(event.get("copies") or 0))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "copies must be an integer"}
+    if is_fake():
+        return {"ok": True, "family": family, "copies": copies, "fake": True}
+    from src import serve
+
+    try:
+        serve.set_base_copies(family, copies)
+    except Exception as exc:  # noqa: BLE001
+        _log("set copies failed", family=family, copies=copies, error=str(exc))
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "family": family, "copies": copies}
+
+
+def compare(event: dict[str, Any]) -> dict[str, Any]:
+    """Ask the same question to the base model and the tuned adapter."""
+    sub, tune_id = _ids(event)
+    question = str(event.get("question") or "").strip()
+    if not question:
+        return {"ok": False, "error": "Ask a question to compare."}
+    if len(question) > 4000:
+        return {"ok": False, "error": "Question must be at most 4000 characters."}
+    item = _require(sub, tune_id)
+    status = str(item.get("status") or "")
+    if status != "ready":
+        return {
+            "ok": False,
+            "error": f"That tuned model is {status or 'not ready'} — wait for training to finish.",
+        }
+    family = str(item.get("family") or "")
+    served = item.get("served") or {}
+    endpoint = str(served.get("endpoint") or os.environ.get(f"TUNING_ENDPOINT_{family.upper()}") or f"tuned-{family}")
+    adapter = str(served.get("inferenceComponent") or f"tune-{tune_id}")
+    base_component = str(
+        served.get("baseInferenceComponent")
+        or os.environ.get(f"TUNING_BASE_COMPONENT_{family.upper()}")
+        or f"{family}-base"
+    )
+    base_spec = tuning_core.base(str(item.get("baseId") or "")) or {}
+    base_label = str(base_spec.get("label") or item.get("baseId") or family)
+    base_model_id = str(base_spec.get("modelId") or item.get("baseId") or family)
+    result: dict[str, Any] = {
+        "ok": True,
+        "tuneId": tune_id,
+        "name": str(item.get("name") or tune_id),
+        "baseId": str(item.get("baseId") or ""),
+        "baseLabel": base_label,
+        "baseModelId": base_model_id,
+        "family": family,
+        "question": question,
+    }
+    if is_fake():
+        result["base"] = {
+            "answer": "Fake mode: the untouched base model would answer here.",
+            "latencyMs": 0,
+            "usage": {},
+        }
+        result["tuned"] = {
+            "answer": "Fake mode: your tuned adapter would answer here in your document's voice.",
+            "latencyMs": 0,
+            "usage": {},
+        }
+        return result
+
+    from src import compare as compare_mod
+    from src import serve
+
+    warm = tuning_repo.get_warm(family)
+    if not warm.get("warm"):
+        return {
+            "ok": False,
+            "warming": False,
+            "error": f"The {family} base model is asleep. Warm it up first, then try again.",
+        }
+    # API Gateway caps this request at 30s, so the whole readiness wait is
+    # shared between the two components and kept short; a cold GPU returns a
+    # clear retryable message instead of a gateway timeout.
+    deadline = time.time() + float(compare_mod.READY_TIMEOUT_SECONDS)
+    try:
+        serve.wait_ready(
+            base_component,
+            min_copies=1,
+            timeout_seconds=max(1.0, deadline - time.time()),
+            poll_seconds=3.0,
+        )
+        serve.wait_ready(
+            adapter,
+            min_copies=1,
+            timeout_seconds=max(1.0, deadline - time.time()),
+            poll_seconds=3.0,
+        )
+    except Exception:  # noqa: BLE001 - report a retryable warm-up message
+        return {
+            "ok": False,
+            "warming": True,
+            "error": "The model is still waking up — wait a moment and try again.",
+        }
+    try:
+        result["base"] = compare_mod.ask(
+            endpoint, base_component, question, base_model_id
+        )
+        result["tuned"] = compare_mod.ask(endpoint, adapter, question, base_model_id)
+    except Exception as exc:  # noqa: BLE001
+        _log("compare inference failed", tuneId=tune_id, error=str(exc))
+        return {"ok": False, "error": f"Comparison request failed: {exc}"}
+    return result
+
+
 ACTIONS = {
     "prepare": prepare,
     "train": train,
@@ -588,4 +704,6 @@ ACTIONS = {
     "advance": advance,
     "fail": fail,
     "reconcile": reconcile,
+    "set_copies": set_copies,
+    "compare": compare,
 }

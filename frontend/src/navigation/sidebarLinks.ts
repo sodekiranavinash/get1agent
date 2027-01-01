@@ -94,6 +94,13 @@ export const sidebarLinks: SidebarLink[] = [
     section: 'build',
   },
   {
+    to: '/fine-tuning/compare',
+    label: 'Compare tuned',
+    tooltip: 'Ask base vs tuned side by side',
+    icon: ArrowLeftRight,
+    section: 'build',
+  },
+  {
     to: '/traces',
     label: 'Traces',
     tooltip: 'Traces',

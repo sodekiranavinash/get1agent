@@ -1616,6 +1616,33 @@ def _handle_custom_tool_delete(
     return _json(200, {"ok": True})
 
 
+def _fine_tuning_function() -> str:
+    return os.environ.get("FINE_TUNING_FUNCTION", "").strip()
+
+
+def _invoke_fine_tuning(payload: dict[str, Any]) -> dict[str, Any]:
+    """Direct-invoke the fine-tuning worker Lambda (IAM-trusted, no HTTP cap)."""
+    function = _fine_tuning_function()
+    if not function:
+        return {"ok": False, "error": "Fine-tuning service is not configured"}
+    import boto3
+
+    client = boto3.client("lambda", region_name=os.environ.get("AWS_REGION"))
+    response = client.invoke(
+        FunctionName=function,
+        InvocationType="RequestResponse",
+        Payload=json.dumps(payload).encode("utf-8"),
+    )
+    raw = response["Payload"].read()
+    if response.get("FunctionError"):
+        raise ApiError(502, "Fine-tuning service failed")
+    try:
+        parsed = json.loads(raw or b"{}")
+    except ValueError as exc:
+        raise ApiError(502, "Fine-tuning service returned an invalid response") from exc
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def _custom_tools_function() -> str:
     return os.environ.get("CUSTOM_TOOLS_FUNCTION", "").strip()
 
@@ -7560,6 +7587,11 @@ def _route_fine_tuning(
             return _handle_tuning_warm(claims, body)
         raise ApiError(405, f"Method not allowed: {method}")
 
+    if rest == ["compare"]:
+        if method == "POST":
+            return _handle_tuning_compare(claims, body)
+        raise ApiError(405, f"Method not allowed: {method}")
+
     if len(rest) == 2 and rest[0] == "jobs":
         if method == "GET":
             return _handle_tuning_job_detail(claims, rest[1])
@@ -7905,8 +7937,21 @@ def _handle_tuning_warm(claims: dict[str, Any], body: dict[str, Any]) -> dict[st
     if family not in families:
         raise ApiError(400, "Unknown base family")
 
+    def _set_copies(copies: int) -> None:
+        if not _fine_tuning_function():
+            return
+        result = _invoke_fine_tuning(
+            {"action": "set_copies", "family": family, "copies": copies}
+        )
+        if not result.get("ok"):
+            raise ApiError(
+                502,
+                str(result.get("error") or "Could not update the serving model"),
+            )
+
     action = str(body.get("action") or "warm").strip().lower()
     if action == "cool":
+        _set_copies(0)
         state = tuning_repo.cool(family)
         return _json(200, {"warm": state, "limits": limits})
 
@@ -7922,6 +7967,8 @@ def _handle_tuning_warm(claims: dict[str, Any], body: dict[str, Any]) -> dict[st
     session_cap = int(limits["maxWarmSessionMinutes"])
     requested = int(body.get("minutes") or min(30, session_cap))
     minutes = max(1, min(requested, session_cap, remaining))
+    # Start the GPU first; only bill a warm window once SageMaker accepted it.
+    _set_copies(1)
     before = tuning_repo.get_warm(family)
     state = tuning_repo.warm_up(
         family, minutes=minutes, session_cap=session_cap, user_id=sub
@@ -7933,6 +7980,43 @@ def _handle_tuning_warm(claims: dict[str, Any], body: dict[str, Any]) -> dict[st
     if billed:
         tuning_repo.bump_usage(sub, warm_minutes=billed)
     return _json(200, {"warm": state, "limits": limits, "billedMinutes": billed})
+
+
+def _handle_tuning_compare(claims: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Ask one question to the base model and the tuned adapter side by side."""
+    from core import tuning as tuning_core
+    from data.repositories import tuning as tuning_repo
+
+    profile = get_or_create_user(claims)
+    sub = profile["userId"]
+    tune_id = str(body.get("tuneId") or "").strip()
+    question = str(body.get("question") or "").strip()
+    if not tune_id:
+        raise ApiError(400, "Choose a tuned model to compare")
+    if not question:
+        raise ApiError(400, "Ask a question to compare")
+    if len(question) > 4000:
+        raise ApiError(400, "Question must be at most 4000 characters")
+    item = tuning_repo.get_tune(sub, tune_id)
+    if item is None:
+        raise ApiError(404, "Tune not found")
+    status = str(item.get("status") or "")
+    if status != "ready":
+        raise ApiError(409, f"That tuned model is {status or 'not ready'} — wait for training to finish")
+    result = _invoke_fine_tuning(
+        {"action": "compare", "userId": sub, "tuneId": tune_id, "question": question}
+    )
+    if not result.get("ok"):
+        message = str(result.get("error") or "Comparison failed")
+        code = 409 if result.get("warming") or "asleep" in message.lower() else 502
+        raise ApiError(code, message)
+    base_id = str(item.get("baseId") or "")
+    base = tuning_core.base(base_id) or {}
+    result.setdefault("baseLabel", base.get("label") or base_id)
+    result.setdefault("baseModelId", base.get("modelId") or "")
+    result.setdefault("name", item.get("name") or tune_id)
+    result.setdefault("family", item.get("family") or "")
+    return _json(200, result)
 
 
 def _start_tuning_execution(sub: str, tune_id: str) -> bool:
