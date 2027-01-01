@@ -2007,8 +2007,14 @@ module "fine_tuning" {
   count  = local.fine_tuning_enabled ? 1 : 0
   source = "../../modules/fine_tuning"
 
+  providers = {
+    aws         = aws
+    aws.serving = aws.tuning_serving
+  }
+
   name_prefix           = "get1agent-prod"
   aws_region            = var.aws_region
+  serving_region        = var.tuning_serving_region
   bucket_name           = module.knowledge_storage[0].bucket_name
   bucket_arn            = module.knowledge_storage[0].bucket_arn
   dynamodb_table_name   = module.database[0].table_name

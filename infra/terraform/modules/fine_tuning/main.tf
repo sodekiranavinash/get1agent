@@ -1,8 +1,10 @@
 data "aws_caller_identity" "current" {}
 
 locals {
-  function_name = "${var.name_prefix}-fine-tuning"
-  account_id    = data.aws_caller_identity.current.account_id
+  function_name   = "${var.name_prefix}-fine-tuning"
+  account_id      = data.aws_caller_identity.current.account_id
+  serving_region  = trimspace(var.serving_region) != "" ? trimspace(var.serving_region) : var.aws_region
+  inference_image = trimspace(var.inference_image) != "" ? trimspace(var.inference_image) : "763104351884.dkr.ecr.${local.serving_region}.amazonaws.com/djl-inference:0.40.0-lmi31.0.0-cu130-v1.1"
 
   endpoint_names = {
     for family in keys(var.endpoint_families) :
@@ -19,13 +21,13 @@ locals {
 
   endpoint_arns = {
     for family in keys(var.endpoint_families) :
-    family => "arn:aws:sagemaker:${var.aws_region}:${local.account_id}:endpoint/${local.endpoint_names[family]}"
+    family => "arn:aws:sagemaker:${local.serving_region}:${local.account_id}:endpoint/${local.endpoint_names[family]}"
   }
   base_component_arns = {
     for family in keys(var.endpoint_families) :
-    family => "arn:aws:sagemaker:${var.aws_region}:${local.account_id}:inference-component/${local.base_component_names[family]}"
+    family => "arn:aws:sagemaker:${local.serving_region}:${local.account_id}:inference-component/${local.base_component_names[family]}"
   }
-  adapter_component_arn_pattern = "arn:aws:sagemaker:${var.aws_region}:${local.account_id}:inference-component/tune-*"
+  adapter_component_arn_pattern = "arn:aws:sagemaker:${local.serving_region}:${local.account_id}:inference-component/tune-*"
 
   # Worker Lambda: one explicit override per family (the Lambda environment has
   # a 4 KB map limit, not a 50-entry limit).
@@ -45,7 +47,7 @@ locals {
   # limit, so we must not add per-family variables there.
   runtime_env = {
     TUNING_RESOURCE_PREFIX = var.name_prefix
-    TUNING_SERVE_MODE      = "sagemaker"
+    TUNING_SERVING_REGION  = local.serving_region
   }
 
   serving_instance_pools = [
@@ -118,6 +120,7 @@ module "worker" {
       TUNING_STAGE_MIN_SECONDS         = tostring(var.stage_min_seconds)
       TUNING_MAX_RUNTIME_MINUTES       = tostring(var.max_runtime_minutes)
       TUNING_EVAL_WARM_TIMEOUT_SECONDS = "480"
+      TUNING_SERVING_REGION            = local.serving_region
       TUNING_HF_TOKEN                  = var.huggingface_token
     },
   )
@@ -251,8 +254,8 @@ resource "aws_iam_role_policy" "serving" {
           "logs:PutLogEvents",
         ]
         Resource = [
-          "arn:aws:logs:${var.aws_region}:${local.account_id}:log-group:/aws/sagemaker/Endpoints*",
-          "arn:aws:logs:${var.aws_region}:${local.account_id}:log-group:/aws/sagemaker/Endpoints*/*",
+          "arn:aws:logs:${local.serving_region}:${local.account_id}:log-group:/aws/sagemaker/Endpoints*",
+          "arn:aws:logs:${local.serving_region}:${local.account_id}:log-group:/aws/sagemaker/Endpoints*/*",
         ]
       },
       {
@@ -270,7 +273,7 @@ resource "aws_iam_role_policy" "serving" {
           "ecr:GetDownloadUrlForLayer",
         ]
         Resource = [
-          "arn:aws:ecr:${var.aws_region}:763104351884:repository/djl-inference",
+          "arn:aws:ecr:${local.serving_region}:763104351884:repository/djl-inference",
         ]
       },
     ]
@@ -352,6 +355,7 @@ resource "aws_cloudformation_stack" "family" {
   for_each = {
     for family, cfg in var.endpoint_families : family => cfg if var.enable_serving_endpoints
   }
+  provider = aws.serving
 
   name = "${var.name_prefix}-tuning-${each.key}"
 
@@ -361,7 +365,7 @@ resource "aws_cloudformation_stack" "family" {
     base_component_name  = local.base_component_names[each.key]
     execution_role_arn   = aws_iam_role.serving.arn
     instance_pools       = jsonencode(local.serving_instance_pools)
-    inference_image      = var.inference_image
+    inference_image      = local.inference_image
     container_env        = local.container_envs[each.key]
     tags = jsonencode([
       for key, value in merge(var.tags, {

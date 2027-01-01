@@ -21,7 +21,9 @@ NOT_FOUND_CODES = {"ValidationException", "ResourceNotFound", "ResourceNotFoundE
 def _client():
     import boto3
 
-    return boto3.client("sagemaker")
+    # Serving can live in a different region from training (capacity/quota).
+    region = (os.environ.get("TUNING_SERVING_REGION") or "").strip() or None
+    return boto3.client("sagemaker", region_name=region) if region else boto3.client("sagemaker")
 
 
 def _code(exc: BaseException) -> str:

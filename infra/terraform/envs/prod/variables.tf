@@ -431,10 +431,16 @@ variable "tuning_training_image" {
   description = "SageMaker training image (Hugging Face PyTorch DLC); the worker uploads train/ as the submit directory"
 }
 
+variable "tuning_serving_region" {
+  type        = string
+  default     = "us-east-1"
+  description = "Region for SageMaker tuned-model serving endpoints (ap-south-1 lacks ml.g6.xlarge endpoint capacity; training/data remain in aws_region)"
+}
+
 variable "tuning_inference_image" {
   type        = string
-  default     = "763104351884.dkr.ecr.ap-south-1.amazonaws.com/djl-inference:0.40.0-lmi31.0.0-cu130-v1.1"
-  description = "vLLM/LMI SageMaker inference image for the per-family tuned endpoints"
+  default     = ""
+  description = "vLLM/LMI SageMaker inference image for the per-family tuned endpoints (empty = resolve the DJL LMI image in tuning_serving_region)"
 }
 
 variable "tuning_serving_instance_type" {

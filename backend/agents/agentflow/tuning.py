@@ -119,6 +119,15 @@ def warm_state(family: str) -> dict[str, object]:
     return tuning_repo.get_warm(family)
 
 
+def serving_region() -> str:
+    return (
+        os.environ.get("TUNING_SERVING_REGION", "").strip()
+        or os.environ.get("BEDROCK_REGION", "").strip()
+        or os.environ.get("AWS_REGION", "").strip()
+        or "ap-south-1"
+    )
+
+
 def request_warm(family: str, *, minutes: int) -> dict[str, object]:
     """Mark the family warm and ask SageMaker for one copy.
 
@@ -131,7 +140,7 @@ def request_warm(family: str, *, minutes: int) -> dict[str, object]:
     try:
         import boto3
 
-        boto3.client("sagemaker").update_inference_component_runtime_config(
+        boto3.client("sagemaker", region_name=serving_region()).update_inference_component_runtime_config(
             InferenceComponentName=component,
             DesiredRuntimeConfig={"CopyCount": 1},
         )
@@ -178,7 +187,7 @@ async def wait_until_warm(
 
 def endpoint_url(tuned: dict[str, object], region: str | None = None) -> str:
     """The OpenAI-compatible route for one adapter's inference component."""
-    resolved = region or os.environ.get("BEDROCK_REGION") or os.environ.get("AWS_REGION") or "us-east-1"
+    resolved = region or serving_region()
     return (
         f"https://runtime.sagemaker.{resolved}.amazonaws.com"
         f"/endpoints/{tuned['endpoint']}"
@@ -197,7 +206,7 @@ def build_tuned_model(tuned: dict[str, object]):
     """
     from strands.models.openai import OpenAIModel
 
-    region = os.environ.get("BEDROCK_REGION") or os.environ.get("AWS_REGION") or "us-east-1"
+    region = serving_region()
     if serve_mode() == "fake":
         return OpenAIModel(
             client_args={

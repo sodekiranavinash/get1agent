@@ -168,8 +168,11 @@ class WarmTests(unittest.TestCase):
         state = {"warm": True, "copies": 1}
         with mock.patch.object(
             tuning.tuning_repo, "warm_up", return_value=state
-        ), mock.patch.dict("sys.modules", {"boto3": fake_boto3}):
+        ), mock.patch.dict(
+            "sys.modules", {"boto3": fake_boto3}
+        ), mock.patch.dict("os.environ", {"TUNING_SERVING_REGION": "us-east-1"}):
             tuning.request_warm("qwen", minutes=30)
+        fake_boto3.client.assert_called_once_with("sagemaker", region_name="us-east-1")
         self.assertEqual(
             calls,
             [

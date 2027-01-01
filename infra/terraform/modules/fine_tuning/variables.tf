@@ -5,7 +5,13 @@ variable "name_prefix" {
 
 variable "aws_region" {
   type        = string
-  description = "AWS region where SageMaker training and endpoints live"
+  description = "AWS region where training jobs, datasets and DynamoDB live"
+}
+
+variable "serving_region" {
+  type        = string
+  default     = ""
+  description = "Region for the serving endpoints and inference components (empty = aws_region); may differ when a region lacks GPU endpoint capacity"
 }
 
 variable "bucket_name" {
@@ -64,8 +70,8 @@ variable "training_image" {
 
 variable "inference_image" {
   type        = string
-  default     = "763104351884.dkr.ecr.ap-south-1.amazonaws.com/djl-inference:0.40.0-lmi31.0.0-cu130-v1.1"
-  description = "vLLM/LMI inference image used for the multi-LoRA family endpoints"
+  default     = ""
+  description = "vLLM/LMI inference image used for the multi-LoRA family endpoints (empty = resolve the DJL LMI image in serving_region)"
 }
 
 variable "serving_instance_type" {

@@ -26,7 +26,12 @@ SAMPLES = int(os.environ.get("TUNING_EVAL_SAMPLES") or "20")
 def _runtime():
     import boto3
 
-    return boto3.client("sagemaker-runtime")
+    region = (os.environ.get("TUNING_SERVING_REGION") or "").strip() or None
+    return (
+        boto3.client("sagemaker-runtime", region_name=region)
+        if region
+        else boto3.client("sagemaker-runtime")
+    )
 
 
 def _tokens(text: str) -> list[str]:
@@ -101,7 +106,11 @@ def score_tune(item: dict[str, Any]) -> dict[str, float]:
     from src import storage
 
     bucket = storage.bucket()
-    region = os.environ.get("AWS_REGION") or "us-east-1"
+    region = (
+        (os.environ.get("TUNING_SERVING_REGION") or "").strip()
+        or os.environ.get("AWS_REGION")
+        or "ap-south-1"
+    )
     served = item.get("served") or {}
     endpoint = str(served.get("endpoint") or "")
     component = str(served.get("inferenceComponent") or f"tune-{tune_id}")
