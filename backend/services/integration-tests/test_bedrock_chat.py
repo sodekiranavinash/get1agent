@@ -119,6 +119,47 @@ def test_chat_result_parses_structured_output_from_text(monkeypatch) -> None:
     assert result["structured"] == {"name": "ok"}
 
 
+def test_output_schema_falls_back_when_model_rejects_output_config(monkeypatch) -> None:
+    """Models like Nova 2 Lite reject outputConfig; retry prompt-only and parse JSON."""
+
+    class _RejectingClient:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def converse(self, **kwargs):
+            self.calls.append(kwargs)
+            if "outputConfig" in kwargs:
+                raise Exception(
+                    "An error occurred (ValidationException) when calling the Converse "
+                    "operation: This model doesn't support the outputConfig field. "
+                    "Remove outputConfig and try again."
+                )
+            return {
+                "output": {
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"text": '```json\n{"name": "ok"}\n```'}],
+                    }
+                },
+                "stopReason": "end_turn",
+                "usage": {},
+            }
+
+    client = _RejectingClient()
+    monkeypatch.setattr(bedrock_chat, "_client", lambda: client)
+    monkeypatch.setattr(bedrock_chat, "_throttle_model", lambda _m: None)
+
+    schema = {"type": "object", "properties": {"name": {"type": "string"}}}
+    result = bedrock_chat.chat_result(
+        "SYS", "USER", model="global.amazon.nova-2-lite-v1:0", output_schema=schema
+    )
+
+    assert len(client.calls) == 2
+    assert "outputConfig" in client.calls[0]
+    assert "outputConfig" not in client.calls[1]
+    assert result["structured"] == {"name": "ok"}
+
+
 def test_normalize_messages_merges_and_starts_with_user() -> None:
     turns = bedrock_chat._normalize_messages(
         [

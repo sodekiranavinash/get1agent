@@ -116,21 +116,43 @@ def _normalize_messages(
     return turns
 
 
+def _json_from_text(text: str) -> Any:
+    """Parse a JSON value from model text, tolerating fences or a short preamble."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("```"):
+        parts = raw.split("```")
+        if len(parts) > 1:
+            raw = parts[1]
+            if raw.startswith("json"):
+                raw = raw[4:]
+            raw = raw.strip()
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start == -1 or end <= start:
+            return None
+        try:
+            return json.loads(raw[start : end + 1])
+        except (ValueError, TypeError):
+            return None
+
+
 def _structured_value(blocks: list[Any], text: str) -> Any:
     """Extract the schema-constrained value from a Converse response.
 
     Bedrock returns Structured Outputs as the JSON string in the content
     ``text`` block; some models also return it as a ``json`` content block.
+    When a model rejects ``outputConfig`` the caller retries prompt-only, so
+    this also parses fenced or preamble-wrapped JSON from the text.
     """
     for block in blocks:
         if isinstance(block, dict) and isinstance(block.get("json"), (dict, list)):
             return block["json"]
-    if text.strip():
-        try:
-            return json.loads(text)
-        except (ValueError, TypeError):
-            return None
-    return None
+    return _json_from_text(text)
 
 
 def converse(
@@ -195,25 +217,36 @@ def converse(
     tier = _service_tier()
     if tier:
         kwargs["serviceTier"] = {"type": tier}
-    try:
-        response = _client().converse(**kwargs)
-    except Exception as exc:  # noqa: BLE001
-        # Some models (and regions) reject prompt caching. When the cache point is
-        # the cause, retry once without it rather than failing the whole call.
-        if "prompt caching" in str(exc).lower() and "system" in kwargs:
-            kwargs["system"] = [
-                block
-                for block in kwargs["system"]
-                if not (isinstance(block, dict) and "cachePoint" in block)
-            ]
-            if not kwargs["system"]:
-                del kwargs["system"]
-            try:
-                response = _client().converse(**kwargs)
-            except Exception as exc2:  # noqa: BLE001
-                raise BedrockChatError(str(exc2)) from exc2
-        else:
+    response = None
+    last_exc: Exception | None = None
+    # Two graceful degradations, in any order (and possibly both):
+    #   * some models/regions reject prompt caching -> retry without the cache point
+    #   * some models reject Structured Outputs' outputConfig -> retry prompt-only
+    #     (the prompts already ask for JSON; _structured_value parses the text).
+    for _ in range(3):
+        try:
+            response = _client().converse(**kwargs)
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            message = str(exc).lower()
+            if "prompt caching" in message and "system" in kwargs:
+                kwargs["system"] = [
+                    block
+                    for block in kwargs["system"]
+                    if not (isinstance(block, dict) and "cachePoint" in block)
+                ]
+                if not kwargs["system"]:
+                    del kwargs["system"]
+                continue
+            if "outputConfig" in kwargs and (
+                "outputconfig" in message or "structured output" in message
+            ):
+                kwargs.pop("outputConfig", None)
+                continue
             raise BedrockChatError(str(exc)) from exc
+    if response is None:
+        raise BedrockChatError(str(last_exc) if last_exc else "Bedrock call failed")
 
     output_message = (response.get("output") or {}).get("message") or {}
     blocks = output_message.get("content") or []

@@ -158,10 +158,26 @@ def _accepts(chunk: str, pair: dict[str, str]) -> bool:
 
 
 def _loads(text: str) -> dict[str, Any] | None:
-    try:
-        value = json.loads(text)
-    except (TypeError, ValueError):
+    raw = (text or "").strip()
+    if not raw:
         return None
+    if raw.startswith("```"):
+        parts = raw.split("```")
+        if len(parts) > 1:
+            raw = parts[1]
+            if raw.startswith("json"):
+                raw = raw[4:]
+            raw = raw.strip()
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        start, end = raw.find("{"), raw.rfind("}")
+        if start == -1 or end <= start:
+            return None
+        try:
+            value = json.loads(raw[start : end + 1])
+        except (TypeError, ValueError):
+            return None
     return value if isinstance(value, dict) else None
 
 
